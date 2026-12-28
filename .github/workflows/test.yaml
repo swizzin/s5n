@@ -368,8 +368,7 @@ jobs:
   # An image bump's pull request into a release branch is scoped by the bump: this run, on
   # that branch's merge ref (the tree the merge pushes and the release ships), runs a moved
   # app image's shard and groups, or a moved platform pin's platform scenarios and
-  # no shard. The push the merge makes proves the same diff again before the
-  # release job decides (below).
+  # no shard. The diff is everything since the last s5n-v* tag, as it is on the push.
   #
   # A dependency update is the one change main passes over, on its pull request and
   # on the push that merges it: go.mod and go.sum, the docs site, a workflow's pinned
@@ -430,6 +429,7 @@ jobs:
       shellcheck: ${{ steps.changes.outputs.shellcheck }}
       chart: ${{ steps.changes.outputs.chart }}
       rehearsal: ${{ steps.changes.outputs.rehearsal }}
+      seed: ${{ steps.changes.outputs.seed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -456,9 +456,15 @@ jobs:
             printf 'e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=true\n' >> "$GITHUB_OUTPUT"
             printf 'go=true\nlint=true\nshellcheck=true\nchart=true\nrehearsal=true\n' >> "$GITHUB_OUTPUT"
           }
+          tested_already() {
+            echo "the tree passed already: $1" >&2
+            printf 'e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n' >> "$GITHUB_OUTPUT"
+            printf 'go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\nseed=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          }
           # The base for main: the nearest commit proven on main (hack/proven).
-          # A head the command proves is the tree already tested, so every job skips;
-          # the run itself counts as a base.
+          # A head the command proves is the tree already tested, so every job but the image
+          # cache's seed skips; the run itself counts as a base.
           main_base() {
             local err="${RUNNER_TEMP}/proven.err"
             if ! base=$(go run ./hack/proven base "$head" 2>"$err"); then
@@ -469,10 +475,7 @@ jobs:
             fi
             sed 's/^/proven: /' "$err" >&2
             if [ "$base" = "$head" ]; then
-              echo "the tree passed already: $(tail -n 1 "$err")" >&2
-              printf 'e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n' >> "$GITHUB_OUTPUT"
-              printf 'go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\n' >> "$GITHUB_OUTPUT"
-              exit 0
+              tested_already "$(tail -n 1 "$err")"
             fi
             echo "base: ${base}, a proven main commit" >&2
           }
@@ -487,7 +490,14 @@ jobs:
             mode=e2e
             head=$HEAD
             main_base
-          elif [ "$EVENT_NAME" = push ] && [[ "$REF" = refs/heads/release/* ]]; then
+          elif { [ "$EVENT_NAME" = push ] && [[ "$REF" = refs/heads/release/* ]]; } ||
+            { [ "$EVENT_NAME" = pull_request ] && [[ "$PR_BASE_REF" = release/* ]]; }; then
+            if [ "$EVENT_NAME" = push ]; then
+              if proof=$(go run ./hack/proven check "$HEAD" "${REF#refs/heads/}" 2>"${RUNNER_TEMP}/proven.err"); then
+                tested_already "$proof"
+              fi
+              cat "${RUNNER_TEMP}/proven.err" >&2
+            fi
             # The release job's own question, asked before it runs: a push whose net
             # change since the last s5n-v* tag is the two release files is an automatic
             # release, and that diff is what this run proves.
@@ -502,8 +512,8 @@ jobs:
               base=$since
               head=$HEAD
             elif [ -z "$decision" ]; then
-              echo "::warning::hack/release could not decide whether this push is a release; running the e2e"
-              reason="hack/release could not decide whether this push is a release"
+              echo "::warning::hack/release could not decide whether this is a release; running the e2e"
+              reason="hack/release could not decide whether this is a release"
             elif [ "$inert" = true ]; then
               # Since the last tag this branch took only files that ship nothing and that no
               # e2e asserts: there is nothing to scope, and the release job refuses too.
@@ -519,27 +529,7 @@ jobs:
               base=$since
               head=$HEAD
             else
-              reason="a push to a release branch with no release tag to diff from"
-            fi
-          elif [ "$EVENT_NAME" = pull_request ] && [[ "$PR_BASE_REF" = release/* ]]; then
-            # A bump into a release branch is tested here, on its merge ref -- the tree it ships --
-            # scoped by its own diff (an inert file beside it is passed over).
-            images=""
-            if images=$(go run ./hack/release images "$PR_BASE" "$PR_HEAD" 2>"${RUNNER_TEMP}/images.err"); then :; fi
-            sed 's/^/images: /' "${RUNNER_TEMP}/images.err" >&2
-            if [ "$images" = "images=true" ]; then
-              # From the merge base: Renovate rebases only on a conflict, so a
-              # branch behind its base must not count the base's newer bumps as its own.
-              mode=bump
-              base=$(git merge-base "$PR_BASE" "$PR_HEAD")
-              head=$PR_HEAD
-            elif [ -z "$images" ]; then
-              echo "::warning::hack/release could not decide whether this is an image bump; running the e2e"
-              reason="hack/release could not decide whether this is an image bump"
-            else
-              mode="pr"
-              base=$PR_BASE
-              head=$PR_HEAD
+              reason="a release branch with no release tag to diff from"
             fi
           else
             reason="not a push to, or a pull request into, main or a release branch"
@@ -589,7 +579,8 @@ jobs:
   #
   images:
     needs: [changes]
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.e2e == 'true' || needs.changes.outputs.seed == 'true'
+    continue-on-error: ${{ needs.changes.outputs.seed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -772,10 +763,10 @@ jobs:
   # tree-box host, and the old install is the point. The scenario and every assertion
   # live in hack/e2e/scenarios/old-box.sh; hack/changes' `oldbox` output selects it for
   # the update and stone code, the floor hook, the chart's annotations and the leg's own
-  # files, plus every push to a release branch. The timeout starts at 25 minutes.
+  # files, plus every change to a release branch. The timeout starts at 25 minutes.
   e2e-k0s-old-box:
     needs: [changes, images]
-    if: needs.changes.outputs.oldbox == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))
+    if: needs.changes.outputs.seed != 'true' && (needs.changes.outputs.oldbox == 'true' || startsWith(github.base_ref || github.ref_name, 'release/'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

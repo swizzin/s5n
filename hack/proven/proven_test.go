@@ -603,6 +603,49 @@ func TestMergedPullRequest(t *testing.T) {
 	}
 }
 
+func TestReleaseBranch(t *testing.T) {
+	const branch = "release/0.9"
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", branch)
+	base := commitFile(t, dir, "base")
+	head := commitFile(t, dir, "one")
+	tested := mergeOf(t, dir, base, head)
+	gitIn(t, dir, "commit", "-q", "--amend", "-m", "landed")
+	landed := gitIn(t, dir, "rev-parse", "HEAD")
+	merged := func(into string) []fakePR {
+		return []fakePR{{
+			number: 1, head: head, baseRef: into, mergeCommit: landed,
+			runs: []fakeRun{{id: 11, status: "completed", conclusion: "success", ref: "refs/pull/1/merge", tested: tested}},
+		}}
+	}
+	cases := []struct {
+		name, parentRan, into string
+		args                  []string
+		want                  int
+	}{
+		{"a merge into the named branch", branch, branch, []string{"check", landed, branch}, 0},
+		{"a parent tested on main only", "main", branch, []string{"check", landed, branch}, 1},
+		{"a pull request into main", branch, "main", []string{"check", landed, branch}, 1},
+		{"no branch means main", branch, branch, []string{"check", landed}, 1},
+		{"an empty branch", branch, branch, []string{"check", landed, ""}, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := fakeGitHub{t: t, dir: dir, prs: merged(tc.into)}
+			api := func(endpoint string) ([]byte, error) {
+				if strings.Contains(endpoint, "event=push") && strings.Contains(endpoint, base) {
+					return []byte(pushRuns(100, tc.parentRan, base, "completed", "success")), nil
+				}
+				return g.api(endpoint)
+			}
+			var out, errOut bytes.Buffer
+			if code := run(tc.args, &out, &errOut, options{root: dir, repo: "swizzin/s5n", api: api}); code != tc.want {
+				t.Fatalf("exit %d, want %d; stdout %q stderr %q", code, tc.want, out.String(), errOut.String())
+			}
+		})
+	}
+}
+
 func TestMergedPullRequestAfterAPushRun(t *testing.T) {
 	dir := t.TempDir()
 	gitIn(t, dir, "init", "-q", "-b", "main")
@@ -612,12 +655,13 @@ func TestMergedPullRequestAfterAPushRun(t *testing.T) {
 	gitIn(t, dir, "commit", "-q", "--amend", "-m", "landed")
 	landed := gitIn(t, dir, "rev-parse", "HEAD")
 	const goFailed = `{"name":"test / go","conclusion":"failure"}`
-	const cancelled = `{"name":"test / go","conclusion":"cancelled"},{"name":"test / lint","conclusion":"success"},{"name":"ci-passed","conclusion":"failure"}`
+	const cancelled = `{"name":"test / changes","conclusion":"cancelled"},{"name":"test / images","conclusion":"cancelled"},{"name":"test / go","conclusion":"skipped"},{"name":"test / lint","conclusion":"success"},{"name":"ci-passed","conclusion":"failure"}`
 	cases := map[string]struct {
 		push fakePush
 		want int
 	}{
-		"cancelled":                    {fakePush{"completed", "cancelled", 1, cancelled, 3}, 0},
+		"cancelled":                    {fakePush{"completed", "cancelled", 1, cancelled, 5}, 0},
+		"a test job timed out":         {fakePush{"completed", "cancelled", 1, `{"name":"test / e2e-box (preinstalled)","conclusion":"cancelled"}`, 1}, 1},
 		"cancelled after a job failed": {fakePush{"completed", "cancelled", 1, goFailed, 1}, 1},
 		"cancelled with unread jobs":   {fakePush{"completed", "cancelled", 1, cancelled, 101}, 1},
 		"failed":                       {fakePush{"completed", "failure", 1, goFailed, 1}, 1},
@@ -626,7 +670,7 @@ func TestMergedPullRequestAfterAPushRun(t *testing.T) {
 		"going after a job failed":     {fakePush{"in_progress", "", 1, goFailed, 1}, 1},
 		"rerun going":                  {fakePush{"in_progress", "", 2, "", 0}, 1},
 		"rerun queued":                 {fakePush{"queued", "", 2, "", 0}, 1},
-		"rerun cancelled":              {fakePush{"completed", "cancelled", 2, cancelled, 3}, 1},
+		"rerun cancelled":              {fakePush{"completed", "cancelled", 2, cancelled, 5}, 1},
 		"rerun green":                  {fakePush{"completed", "success", 2, "", 0}, 0},
 	}
 	for name, tc := range cases {
