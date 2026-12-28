@@ -1568,6 +1568,11 @@ together with the image the app had.
   and the run exits 0. `--retry` refuses `--chart-version` (it names the release itself),
   `--check` and `--timer`, each in one line; `--hold-box` holds box's own replacement
   rather than a chart release, so it is not one of them.
+- **A failed pin update is held too.** If box can't apply a pinned app's new image, the timer
+  tries it once. The app keeps running on the image it has, and other apps still update. The
+  timer will try again when the tag is rebuilt, and `sudo box update` tries at any time.
+  `box status` lists the app as held. An app that may already run the new image isn't held, so
+  an old version never starts on a newer version's config.
 - **It reads the repository from the installed release up (decided).** An update only
   ever steps forward, so the listing starts at the release the box runs: a version
   below it is never read. A repository keeps every chart ever published, and an old

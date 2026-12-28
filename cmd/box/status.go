@@ -300,6 +300,9 @@ func statusHeld(f statusFacts) string {
 	if f.State.AppArmorFailed != "" {
 		parts = append(parts, "AppArmor change (failed)")
 	}
+	for _, app := range update.HeldPins(f.State.PinsFailed) {
+		parts = append(parts, app+" (update failed)")
+	}
 	for _, h := range f.Holds {
 		parts = append(parts, fmt.Sprintf("%s (rolled back from %s)", h.App, h.Avoiding.Label()))
 	}
