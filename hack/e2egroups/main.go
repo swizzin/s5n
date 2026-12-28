@@ -128,7 +128,7 @@ func main() {
 func Selection(cat *catalog.Catalog, groups []Group, apps []string) Matrix {
 	kept := Filter(groups, apps)
 	if len(kept) == 0 {
-		return Matrix{Include: []Row{{Group: noGroup, Timeout: 1}}}
+		return Matrix{Include: []Row{{Group: noGroup, Timeout: 5}}}
 	}
 	return Matrix{Include: Rows(cat, kept)}
 }
