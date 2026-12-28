@@ -15,7 +15,7 @@
 # generated for the run (THE KEY A CHART IS CHECKED AGAINST); `fresh` also pushes one
 # version nothing signed and proves box refuses it.
 #
-# Ten scenarios, ten clusters (`all` runs each once, with its own work directory,
+# Eleven scenarios, eleven clusters (`all` runs each once, with its own work directory,
 # cluster name and exit code). `group` is not in `all`: it needs one group named in the
 # environment, so the e2e's group job runs one per group.
 #   fresh         nothing installed: box installs MetalLB, the address answers from
@@ -53,6 +53,8 @@
 #   migrate-swizzin  a classic single-user swizzin host read from a fixture host root:
 #                 discover, the stopped cutover, a rollback of the journaled home
 #                 moves, and the apply that finishes and switches the apps on.
+#   plain-helm    no box: the Helm guide followed by hand, with Authelia and the guide's own
+#                 rules in front of every app that has a path open without the login.
 #   cell          one catalog app alone in its release, chosen by E2E_CELL_*: its
 #                 source seeded, stopped and migrated, every pod Ready, the route
 #                 behind the login (or the app's own), its client paths answering
@@ -79,7 +81,7 @@
 # every host-side name carries this checkout's id (see THE RUN'S IDENTITY), so two
 # worktrees never meet. A scenario that waited for a slot counts from when it got one.
 #
-# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-home|migrate-swizzin|cell|shard|group|all]   (default: all)
+# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-home|migrate-swizzin|plain-helm|cell|shard|group|all]   (default: all)
 #
 # `cell` is one catalog app alone in its release, named by the environment
 # (E2E_CELL_APP, with the apps its requirements bring, how the chart serves it and the
@@ -156,13 +158,13 @@ SCENARIO=all
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP=--keep ;;
-    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-home | migrate-swizzin | cell | shard | group | all) SCENARIO=$arg ;;
+    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-home | migrate-swizzin | plain-helm | cell | shard | group | all) SCENARIO=$arg ;;
     -h | --help)
       sed -n '2,/^set -euo pipefail/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home, migrate-swizzin, cell, shard, group or all)" >&2
+      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home, migrate-swizzin, plain-helm, cell, shard, group or all)" >&2
       exit 2
       ;;
   esac
@@ -209,7 +211,7 @@ take_slot() {
   done
 }
 
-ALL_SCENARIOS=(fresh jellyfin preinstalled foreign-gateway update upgrade migrate migrate-keep migrate-home migrate-swizzin)
+ALL_SCENARIOS=(fresh jellyfin preinstalled foreign-gateway update upgrade migrate migrate-keep migrate-home migrate-swizzin plain-helm)
 
 # ---- the key a chart is checked against --------------------------------------
 # box verifies a chart's manifest digest with the key compiled into it, and this run
@@ -245,7 +247,7 @@ PY
 }
 
 # ---- all: build once, then the scenarios at once ------------------------------
-# The eight scenarios are separate processes, each with its own work directory, cluster,
+# The scenarios are separate processes, each with its own work directory, cluster,
 # kubeconfig and exit code, run as many at a time as the slots allow. What all of them
 # need -- image, box binary, chart package -- is built here once and named in
 # S5N_E2E_PREBUILT; a scenario given that directory builds nothing and publishes,
@@ -334,6 +336,7 @@ case "$SCENARIO" in
   migrate-keep) CLUSTER=s5n-box-migrate-keep; DOMAIN=box.keep.example.test ;;
   migrate-home) CLUSTER=s5n-box-home; DOMAIN=box.home.example.test ;;
   migrate-swizzin) CLUSTER=s5n-box-swizzin; DOMAIN=box.swizzin.example.test ;;
+  plain-helm) CLUSTER=s5n-plain-helm; DOMAIN=helm.example.test ;;
   cell)
     # The app's own name is in the cluster's, so two cells never share a node: the
     # names are drawn from the catalog's, which are lowercase and hyphenated.
@@ -995,6 +998,8 @@ configure_took() { # configure_took <label> <seconds>
 . hack/e2e/scenarios/migrate-home.sh
 # shellcheck source=hack/e2e/scenarios/migrate-swizzin.sh
 . hack/e2e/scenarios/migrate-swizzin.sh
+# shellcheck source=hack/e2e/scenarios/plain-helm.sh
+. hack/e2e/scenarios/plain-helm.sh
 # shellcheck source=hack/e2e/scenarios/cell.sh
 . hack/e2e/scenarios/cell.sh
 # shellcheck source=hack/e2e/scenarios/group.sh
@@ -1054,6 +1059,8 @@ elif [ "$SCENARIO" = migrate-home ]; then
   migrate_home_box
 elif [ "$SCENARIO" = migrate-swizzin ]; then
   migrate_swizzin_box
+elif [ "$SCENARIO" = plain-helm ]; then
+  plain_helm
 elif [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ]; then
   shard_box
 elif [ "$SCENARIO" = group ]; then

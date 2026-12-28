@@ -894,6 +894,7 @@ jobs:
               ("migrate-keep", 30, "all"),
               ("migrate-home", 25, "all"),
               ("migrate-swizzin", 15, "all"),
+              ("plain-helm", 25, "all"),
           ]
           named = set(os.environ["SCENARIOS"].split())
           unknown = named - {name for name, _, _ in rows}

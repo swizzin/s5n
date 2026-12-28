@@ -7,7 +7,7 @@ description: The end-to-end tests, CI, and the brief contributors work from.
 hack/e2e-kind.sh   # the chart: build, install everything on kind, assert, tear down
 hack/e2e-box.sh    # the same stack through box: fresh, jellyfin, preinstalled,
                    # foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home,
-                   # migrate-swizzin
+                   # migrate-swizzin, plain-helm
 hack/grab-test.sh  # against a kept cluster: a real grab, imported as a hardlink
 ```
 

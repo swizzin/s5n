@@ -401,11 +401,12 @@ app_api_key() {
       $K -n "$NS" get secret s5n-keys -o jsonpath="{.data.${1}-apikey}" | base64 -d ;;
     jackett)
       python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8-sig"))["APIKey"])' \
-        "$CONFIG_PATH/jackett/Jackett/ServerConfig.json" ;;
+        <(docker exec "${CLUSTER}-control-plane" cat "$CONFIG_PATH/jackett/Jackett/ServerConfig.json") ;;
     nzbhydra2)
       cat "$WORK/source/nzbhydra2.key" ;;
     syncthing)
-      sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' "$CONFIG_PATH/syncthing/config.xml" | head -1 ;;
+      docker exec "${CLUSTER}-control-plane" cat "$CONFIG_PATH/syncthing/config.xml" |
+        sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' | head -1 ;;
   esac
 }
 
