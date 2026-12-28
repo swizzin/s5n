@@ -336,6 +336,7 @@ type fakeApply struct {
 	log       *callLog
 	// receipt is a hooks-on apply's wiring receipt.
 	receipt release.Receipt
+	onFail  func()
 }
 
 func (f *fakeApply) apply(_ context.Context, opts release.Options) (release.Result, error) {
@@ -348,6 +349,9 @@ func (f *fakeApply) apply(_ context.Context, opts release.Options) (release.Resu
 	f.calls = append(f.calls, opts)
 	version := opts.ChartVersion
 	err := f.errFor[version]
+	if err != nil && f.onFail != nil {
+		f.onFail()
+	}
 	if seq := f.errSeq[version]; len(seq) > 0 {
 		err = seq[0]
 		f.errSeq[version] = seq[1:]
