@@ -11,6 +11,7 @@ package stconf
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -85,6 +86,11 @@ func (d *document) set(s Settings) {
 	}
 	gui.setAttr("enabled", "true")
 	setChildText(gui, "address", guiAddress(s.GUIPort))
+	// Syncthing makes a missing key up in memory, a new one at every start, and writes it
+	// only with the next setting a person saves (lib/config/guiconfiguration.go:178 at v2.2.0).
+	if key := gui.child("apikey"); key == nil || strings.TrimSpace((&Element{el: key}).Text()) == "" {
+		setChildText(gui, "apikey", rand.Text())
+	}
 
 	opts := root.child("options")
 	if opts == nil {
@@ -145,6 +151,7 @@ func minimal(s Settings) []byte {
 	b.WriteString(`<configuration version="` + configVersion + `">` + "\n")
 	b.WriteString("    <gui enabled=\"true\" tls=\"false\">\n")
 	b.WriteString("        <address>" + guiAddress(s.GUIPort) + "</address>\n")
+	b.WriteString("        <apikey>" + rand.Text() + "</apikey>\n")
 	b.WriteString("    </gui>\n")
 	b.WriteString("    <options>\n")
 	fmt.Fprintf(&b, "        <listenAddress>tcp://:%d</listenAddress>\n", s.SyncPort)

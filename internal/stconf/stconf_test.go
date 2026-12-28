@@ -309,3 +309,29 @@ func TestSomethingElseIsRefused(t *testing.T) {
 		t.Error("a GUI port of 0 was accepted")
 	}
 }
+
+func TestAConfigWithoutAnAPIKeyGetsOneThatStays(t *testing.T) {
+	seen := map[string]bool{}
+	for name, in := range map[string]string{
+		"no file":     "",
+		"no key":      `<configuration version="52"><gui enabled="true"></gui></configuration>`,
+		"a blank key": `<configuration version="52"><gui enabled="true"><apikey> </apikey></gui></configuration>`,
+	} {
+		out, _, err := Ensure([]byte(in), settings())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		key := decode(t, out).GUI.APIKey
+		if len(key) < 20 || seen[key] {
+			t.Errorf("%s: the key is %q, want a new random one", name, key)
+		}
+		seen[key] = true
+		again, changed, err := Ensure(out, settings())
+		if err != nil {
+			t.Fatalf("%s, again: %v", name, err)
+		}
+		if changed || decode(t, again).GUI.APIKey != key {
+			t.Errorf("%s: the next start changed the key", name)
+		}
+	}
+}
