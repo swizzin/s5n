@@ -140,8 +140,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.282"
-    digest: sha256:e53e889a7e65c76ca0e8f4f6079617e1df5bee1949789b352116a4e2c026e534
+    tag: "0.25.295"
+    digest: sha256:18e18572a9f3091af22bcd9cfb5e199f6d206db148c923408a9573a9378d977f
 
 nzbhydra2:
   default:
@@ -283,8 +283,8 @@ netronome:
     # ends USER netronome behind tini, keeps HOME and both XDG roots at /data, and the chart's
     # config file is what moves its state to /config (distrib/docker/Dockerfile:88-108 at v0.17.0).
     repository: ghcr.io/autobrr/netronome
-    tag: "v0.17.0"
-    digest: sha256:6fca12258fd3290e532c49d6853f8078db4af8fd9602fe085168b812fffb14f5
+    tag: "v0.17.1"
+    digest: sha256:31bbd3a278f37fbee67fedbdbc42c06a896827250bf15b9e78c66a8ed27c6b5e
 
 jfa-go:
   default:
