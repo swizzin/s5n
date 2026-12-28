@@ -49,6 +49,8 @@ type State struct {
 	Playback []PlaybackHold `json:"playback,omitempty"`
 
 	AppArmorFailed string `json:"appArmorFailed,omitempty"`
+
+	PinsFailed []PinFailure `json:"pinsFailed,omitempty"`
 }
 
 // AppHealth is one app's readiness and a short reason when it is not.
