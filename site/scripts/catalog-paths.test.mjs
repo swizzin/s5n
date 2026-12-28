@@ -13,7 +13,8 @@ const guideFile = join(here, '..', 'src', 'content', 'docs', 'guides', 'helm.mdx
 
 function expectedFromCatalog() {
 	const catalog = YAML.parse(readFileSync(catalogFile, 'utf8'));
-	const path = (app, p) => `/${app}${p}`;
+	// Bazarr's own pages hold its API key, so its path ends with the slash.
+	const path = (app, p) => `/${app}${p}${app === 'bazarr' ? '/' : ''}`;
 	const apps = new Map();
 	for (const [app, entry] of Object.entries(catalog.apps)) {
 		const bypass = (entry.clientPaths ?? []).map((p) => path(app, p)).sort();
@@ -52,5 +53,43 @@ test('the chart guide lists every login bypass and keep-behind path the chart ha
 		'the chart guide table and the catalog name different apps');
 	for (const [app, want] of expected) {
 		assert.deepEqual(documented.get(app), want, `${app}'s login paths in helm.mdx differ from the catalog`);
+	}
+});
+
+function rulesFromGuide() {
+	const block = /```yaml title="configuration.yml"\n([\s\S]*?)```/.exec(readFileSync(guideFile, 'utf8'));
+	assert.ok(block, 'helm.mdx has no Authelia rules');
+	return YAML.parse(block[1]).access_control.rules;
+}
+
+function policyFor(rules, address) {
+	const decoded = decodeURIComponent(address);
+	return rules.find((rule) => !rule.resources || rule.resources.some((r) => new RegExp(r).test(decoded))).policy;
+}
+
+test("the guide's Authelia rules open every bypass path and nothing beside it", () => {
+	const rules = rulesFromGuide();
+	const want = (address, policy) => assert.equal(policyFor(rules, address), policy, address);
+	for (const [app, { bypass, behind }] of expectedFromCatalog()) {
+		want(`/${app}/`, 'one_factor');
+		want(`/${app}/settings`, 'one_factor');
+		for (const p of bypass) {
+			const path = p.replace(/\/$/, '');
+			want(`${path}/x?y=1`, 'bypass');
+			want(`${path}x`, 'one_factor');
+			want(`${path}%3B`, 'one_factor');
+			want(`${path}%23`, 'one_factor');
+			// Authelia reads %3F as the ? these two need after the path itself.
+			const query = app === 'sabnzbd' || app === 'nzbhydra2' ? 'bypass' : 'one_factor';
+			want(`${path}%3F`, query);
+			want(`${path}?y=1`, query);
+		}
+		for (const p of behind) {
+			want(p, 'one_factor');
+			want(`${p}/x`, 'one_factor');
+		}
+	}
+	for (const address of ['/bazarr/api%3F', '/bazarr/api?', '/bazarr/api', '/syncthing/rest/%64ebug/support']) {
+		want(address, 'one_factor');
 	}
 });

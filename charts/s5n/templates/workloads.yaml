@@ -2259,7 +2259,7 @@ spec:
           urlRewrite:
             path:
               type: ReplacePrefixMatch
-              replacePrefixMatch: /
+              replacePrefixMatch: {{ $portalPath }}
       {{- end }}
       backendRefs:
         - name: {{ $inst.name }}
@@ -2285,7 +2285,7 @@ spec:
           urlRewrite:
             path:
               type: ReplacePrefixMatch
-              replacePrefixMatch: /
+              replacePrefixMatch: {{ $clientPath }}
         {{- end }}
         - type: RequestHeaderModifier
           requestHeaderModifier:

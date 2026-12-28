@@ -214,7 +214,12 @@ client_rule() { # client_rule <app> <path>: one route rule, up to its backend
 for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds \
             jfa-go:/jfa-go/invite jfa-go:/jfa-go/user/invite jfa-go:/jfa-go/lang/form \
             jfa-go:/jfa-go/css jfa-go:/jfa-go/fonts \
-            qui:/qui/api qui:/qui/proxy autobrr:/autobrr/api; do
+            qui:/qui/api qui:/qui/proxy autobrr:/autobrr/api \
+            tautulli:/tautulli/api bazarr:/bazarr/api bazarr-4k:/bazarr-4k/api sabnzbd:/sabnzbd/api \
+            jackett:/jackett/api jackett:/jackett/dl nzbhydra2:/nzbhydra2/api \
+            nzbhydra2:/nzbhydra2/torznab/api nzbhydra2:/nzbhydra2/getnzb/api \
+            nzbhydra2:/nzbhydra2/gettorrent/api nzbhydra2:/nzbhydra2/externalapi \
+            syncthing:/syncthing/rest; do
   app=${pair%%:*}
   rule=$(client_rule "$app" "${pair#*:}")
   case "$rule" in
@@ -228,7 +233,13 @@ for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds \
       { echo "${pair#*:} does not remove ${header}"; exit 1; }
   done
 done
-for pair in qui:/qui/api/auth autobrr:/autobrr/api/auth; do
+# Syncthing's route strips its prefix. Its client path must reach the app as /rest: a rewrite
+# to / would serve the GUI, and the cookie it sets, without the login.
+for path in /rest /rest/debug; do
+  grep -q "replacePrefixMatch: ${path}\$" <<<"$(client_rule syncthing "/syncthing${path}")" ||
+    { echo "/syncthing${path} does not reach the app as ${path}"; exit 1; }
+done
+for pair in qui:/qui/api/auth autobrr:/autobrr/api/auth syncthing:/syncthing/rest/debug; do
   app=${pair%%:*}
   rule=$(client_rule "$app" "${pair#*:}")
   case "$rule" in
@@ -284,6 +295,32 @@ for render in "$all_render" "$no_oidc"; do
   fi
 done
 echo "== qui: its login stays on, with and without auth.oidc.gatewayIP"
+
+# An open path is safe only while the app checks its own credential. An app whose setup changes
+# without auth.oidc.gatewayIP can lose that on a plain helm install, where the e2e cells never
+# look: chart 0.9.0 to 0.9.3 did (GHSA-w7rj-c39x-pmv9).
+{ printf '%s\n' "$all_render"; echo '=== without'; printf '%s\n' "$no_oidc"; } | python3 -c '
+import sys, yaml
+with_ip, without = sys.stdin.read().split("=== without\n")
+def objects(text):
+    docs = [d for d in yaml.safe_load_all(text) if d and d["kind"] != "Secret"]
+    return {(d["kind"], d["metadata"]["name"]): d for d in docs}
+a, b = objects(with_ip), objects(without)
+apps = yaml.safe_load(open("charts/s5n/catalog.yaml", encoding="utf-8"))["apps"]
+# Their own login stays on without it: the check above for qui, hack/e2e-kind.sh for both.
+own_login = {"qui", "autobrr"}
+bad = set()
+for key in set(a) | set(b):
+    if a.get(key) == b.get(key):
+        continue
+    name = ((a.get(key) or b.get(key))["metadata"].get("labels") or {}).get("app.kubernetes.io/name", key[1])
+    app = max((n for n in apps if name == n or name.startswith(n + "-")), key=len, default="")
+    if app not in own_login and (not app or apps[app].get("clientPaths")):
+        bad.add("%s %s" % key)
+if bad:
+    sys.exit("these change without auth.oidc.gatewayIP, and their app has a path open without the login: " + ", ".join(sorted(bad)))
+' || exit 1
+echo "== open paths: only qui and autobrr are set up differently without auth.oidc.gatewayIP, and both keep their own login"
 
 # jfa-go's admin page is its base without the slash, and the app answers "/jfa-go/" by
 # redirecting back to "/jfa-go": an Exact redirect on the route would be a loop.

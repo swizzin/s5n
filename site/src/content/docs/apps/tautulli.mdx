@@ -18,3 +18,12 @@ import AppFacts from '../../../components/AppFacts.astro';
 ## What's yours
 
 - Notification agents, and what Tautulli tells you about.
+
+## API access
+
+Other apps and scripts can use Tautulli's API from outside your server without signing in to
+box. The address is `https://<domain>/tautulli/api/v2`. Copy the API key from Settings → Web Interface
+and send it as the `apikey` parameter.
+
+Anyone with the key can use the API, so treat it like a password. To close the API, set
+`apps.tautulli.route: false`. This also removes Tautulli's page.

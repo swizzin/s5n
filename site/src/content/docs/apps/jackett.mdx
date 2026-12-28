@@ -31,3 +31,12 @@ page.
   the box, with the API key from Jackett's own page. Nothing here copies Jackett's
   indexers into the Arrs, and Prowlarr does not either: the two lists stay separate,
   so pick one of the two tools to be the list the Arrs read.
+
+## API access
+
+Other apps and scripts can use Jackett's API from outside your server without signing in to
+box. The address is `https://<domain>/jackett/api`. Copy the API key from the top of Jackett's page and
+send it as the `apikey` parameter.
+
+Anyone with the key can use the API, so treat it like a password. To close the API, set
+`apps.jackett.route: false`. This also removes Jackett's page.

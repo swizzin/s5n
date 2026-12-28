@@ -87,20 +87,20 @@ assert_front_door() {
   : >"$hdrs"
   code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' \
     -H 'Accept: application/json' \
-    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/tautulli/api/v2" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/tautulli/home" \
     2>"$WORK/front-door.err" || true)
-  echo "  front door: /tautulli/api/v2 with no cookie, Accept: application/json: ${code}"
+  echo "  front door: /tautulli/home with no cookie, Accept: application/json: ${code}"
   [ "$code" = 401 ] ||
-    { echo "/tautulli/api/v2 answered ${code} to a JSON request with no session, want 401: an SPA reads a redirect to the login as a broken endpoint"; fail=1; }
+    { echo "/tautulli/home answered ${code} to a JSON request with no session, want 401: an SPA reads a redirect to the login as a broken endpoint"; fail=1; }
   # The same call as an XHR, with the Accept a fetch leaves alone.
   : >"$hdrs"
   code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' \
     -H 'Accept: */*' -H 'X-Requested-With: XMLHttpRequest' \
-    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/tautulli/api/v2" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/tautulli/home" \
     2>"$WORK/front-door.err" || true)
-  echo "  front door: /tautulli/api/v2 with no cookie, X-Requested-With: ${code}"
+  echo "  front door: /tautulli/home with no cookie, X-Requested-With: ${code}"
   [ "$code" = 401 ] ||
-    { echo "/tautulli/api/v2 answered ${code} to an XHR with no session, want 401: the header does not reach the login, or the login ignores it"; fail=1; }
+    { echo "/tautulli/home answered ${code} to an XHR with no session, want 401: the header does not reach the login, or the login ignores it"; fail=1; }
 
   # Signed in, the app's redirect stays inside its prefix and the page renders. Only
   # the path is asserted: Tautulli builds an absolute URL in the scheme it is reached

@@ -45,21 +45,71 @@ The chart renders the routes only. It never writes your login's rules. `auth.edg
 only confirms that a login stands in front of the Gateway. Your login still decides which
 paths need a session.
 
-Some apps serve a client that carries its own credential, and a few of those apps have auth
-routes that must stay behind your login. Keep these paths behind your login and let the
-others bypass it:
+Some apps serve a client that carries its own credential. Those clients can't use your login,
+so let these paths bypass it:
 
 | app | bypasses your login | stays behind your login |
 |---|---|---|
 | `autobrr` | `/autobrr/api` | `/autobrr/api/auth` |
+| `bazarr` | `/bazarr/api/` | |
 | `calibre-web` | `/calibre-web/opds` | |
+| `jackett` | `/jackett/api`, `/jackett/dl` | |
 | `jfa-go` | `/jfa-go/invite`, `/jfa-go/user/invite`, `/jfa-go/lang/form`, `/jfa-go/css`, `/jfa-go/fonts` | |
 | `navidrome` | `/navidrome/rest` | |
+| `nzbhydra2` | `/nzbhydra2/api`, `/nzbhydra2/torznab/api`, `/nzbhydra2/getnzb/api`, `/nzbhydra2/gettorrent/api`, `/nzbhydra2/externalapi` | |
 | `qui` | `/qui/api`, `/qui/proxy` | `/qui/api/auth` |
+| `sabnzbd` | `/sabnzbd/api` | |
+| `syncthing` | `/syncthing/rest` | `/syncthing/rest/debug` |
+| `tautulli` | `/tautulli/api` | |
 
-When your login matches rules first to last, as Authelia does, put the keep-behind rule for
-`/qui/api/auth` and `/autobrr/api/auth` before the bypass rule for their `/api` prefix. A
-bypass rule that comes first catches the auth routes too.
+You can leave an app out. Its API then stays behind your login. An instance needs rules of its
+own, such as `/bazarr-4k/api/`.
+
+:::caution
+A rule that is too loose can give away an API key or let anyone read an app's settings!
+
+- **Bazarr prints its API key on its own pages,** and it serves a page at almost any address,
+  such as `/bazarr/apix`. End its rule with the slash: `/bazarr/api/`.
+- **Syncthing's `/syncthing/rest/debug` checks no key.** Without your login, anyone can download
+  a support bundle with Syncthing's log and most of its configuration.
+- **Your login must decode the address before it checks it,** as Authelia does. Syncthing reads
+  `/syncthing/rest/%64ebug` as `/syncthing/rest/debug`. If your login doesn't decode it, keep
+  Syncthing's API behind your login.
+:::
+
+These are the rules for Authelia. Keep the ones for the apps you run, and put them before the
+rule for the rest of your domain. The order matters: the first rule that matches wins, so the
+paths that stay behind your login come first.
+
+```yaml title="configuration.yml"
+access_control:
+  rules:
+    - domain: box.example.com
+      policy: one_factor
+      resources:
+        - '^/autobrr/api/auth([/?].*)?$'
+        - '^/qui/api/auth([/?].*)?$'
+        - '^/syncthing/rest/debug([/?].*)?$'
+    - domain: box.example.com
+      policy: bypass
+      resources:
+        - '^/autobrr/api(/.*)?$'
+        - '^/bazarr/api/'
+        - '^/calibre-web/opds(/.*)?$'
+        - '^/jackett/(api|dl)(/.*)?$'
+        - '^/jfa-go/(invite|user/invite|lang/form|css|fonts)(/.*)?$'
+        - '^/navidrome/rest(/.*)?$'
+        - '^/nzbhydra2/(api|torznab/api|getnzb/api|gettorrent/api|externalapi)([/?].*)?$'
+        - '^/qui/(api|proxy)(/.*)?$'
+        - '^/sabnzbd/api([/?].*)?$'
+        - '^/syncthing/rest(/.*)?$'
+        - '^/tautulli/api(/.*)?$'
+    - domain: box.example.com
+      policy: one_factor
+```
+
+With another login, match each path itself and what is under it, never addresses that only
+start with the same letters.
 
 qui and autobrr check the key themselves. They also ask you to sign in on their own page,
 after your login. The username is `s5n`. The passwords are in the `<release>-keys` Secret, or

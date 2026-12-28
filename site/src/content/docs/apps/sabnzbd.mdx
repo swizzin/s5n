@@ -22,3 +22,12 @@ import AppFacts from '../../../components/AppFacts.astro';
   receipt says `pending` with the page (on this box, `/sabnzbd/config/server/`) until you
   add it.
 - **Usenet indexers,** in [Prowlarr](/apps/prowlarr/), which passes them to the Arrs.
+
+## API access
+
+Other apps and scripts can use SABnzbd's API from outside your server without signing in to
+box. The address is `https://<domain>/sabnzbd/api`. Copy the API key from Config → General and send it
+as the `apikey` parameter.
+
+Anyone with the key can use the API, so treat it like a password. To close the API, set
+`apps.sabnzbd.route: false`. This also removes SABnzbd's page.

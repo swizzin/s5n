@@ -219,6 +219,9 @@ apps:
     # Arrs reach its API on the pod network, where a feed URL's own key is the
     # credential, and the edge's login is in front of the UI (login: portal).
     login: portal
+    # Results and downloads check the key (RequiresApiKey and jackett_apikey at v0.25.282);
+    # the rest of /api needs a cookie from /UI/Login, which signs anyone in: never open /UI.
+    clientPaths: [/api, /dl]
     # The settings file, whose port, URL base and empty dashboard password the chart
     # seals, and one JSON per indexer with the credential or cookie it signs in with
     # (ConfigurationService.GetIndexerConfigDir at v0.25.97). log.txt and the data
@@ -239,6 +242,9 @@ apps:
     # (login: portal).
     calls: [jackett, prowlarr, sabnzbd, nzbget, sonarr, radarr, lidarr]
     login: portal
+    # Each of these checks the key at v9.6.0. /getnzb/user, /gettorrent/user and
+    # /internalapi do not.
+    clientPaths: [/api, /torznab/api, /getnzb/api, /gettorrent/api, /externalapi]
     # Its whole configuration: the port, URL base and login type the chart seals,
     # the API key, the users and one entry per indexer with its credential
     # (internal/nzhconf, internal/migrate/nzbhydra2). The database beside it holds
@@ -306,6 +312,8 @@ apps:
     # switched off by the init container (internal/ttlconf), and it is served under
     # /tautulli rather than at a name of its own.
     login: portal
+    # Its API checks the key on every command (plexpy/api2.py at v2.19.2: _api_validate).
+    clientPaths: [/api]
     # Watch history and the config.ini that points at the database (plexpy/database.py at
     # v2.18.2: FILENAME = "tautulli.db"; plexpy/config.py: FILENAME = "config.ini").
     snapshot: [config.ini, tautulli.db, tautulli.db-wal, tautulli.db-shm]
@@ -604,6 +612,10 @@ apps:
     # templates/_helpers.tpl "s5n.bazarrs").
     requires:
       - [sonarr, radarr]
+    # Its API checks the key on every method that reads or changes data (@authenticate,
+    # bazarr/api at v1.6.3).
+    login: portal
+    clientPaths: [/api]
     # Its settings file and its SQLite database, with the WAL companions a running instance
     # writes (bazarr/app/config.py:519 at v1.6.2: config/config.yaml relative to the config
     # directory; bazarr/app/database.py:82-97: db/bazarr.db, journal_mode=WAL).
@@ -622,6 +634,10 @@ apps:
     group: usenet
     instances: false
     default: false
+    # Its API checks the key (check_apikey, sabnzbd/interface.py at 5.2.0); without one it
+    # answers only its version and its login type.
+    login: portal
+    clientPaths: [/api]
     # Everything SABnzbd knows -- servers, categories, folders, switches -- is this one INI
     # file, which its own config writer rewrites as versions add keys. The history database and
     # the queue are not state a new image rewrites.
@@ -780,6 +796,11 @@ apps:
     # gui/default/syncthing/app.js:18, `var urlbase = 'rest'`, at v2.1.7), so the route strips
     # the prefix and the GUI needs no account of its own.
     login: portal
+    # /rest needs the API key or a CSRF token, and the token's cookie comes only from the
+    # GUI's own pages. /rest/debug needs neither and hands out a support bundle, so it
+    # must stay behind the login (lib/api/api_csrf.go at v2.2.0).
+    clientPaths: [/rest]
+    portalPaths: [/rest/debug]
     # config.xml, and not cert.pem and key.pem beside it: those are this box's identity to every
     # peer, and an update never rewrites them. The index database is a cache.
     snapshot: [config.xml]
