@@ -4,7 +4,11 @@
 //   - a ci.yaml run on main, event push, completed and successful, on that sha;
 //   - a completed successful ci.yaml pull-request run on that sha whose pull request
 //     targets main and whose base sha is an ancestor of it: the merge ref the run
-//     tested was that commit's own tree (a fast-forward landing).
+//     tested was that commit's own tree (a fast-forward landing);
+//   - its merged pull request's last ci.yaml run succeeded, the merge commit that run tested
+//     has the same tree and the same first parent, that parent is proven and in the pull
+//     request's branch, and no push run on the commit failed or was rerun. A run names the merge commit in referenced_workflows:
+//     https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run
 //
 // GitHub clears a run's pull_requests once its pull request is closed or merged, which
 // is when rule 2 is asked, so a completed run's pull request is read from
@@ -33,6 +37,8 @@ import (
 const (
 	branchMain = "main"
 	success    = "success"
+	maxCommits = 50
+	testPath   = "/.github/workflows/test.yaml@"
 )
 
 type apiFunc func(endpoint string) ([]byte, error)
@@ -73,13 +79,18 @@ func checkCmd(arg string, stdout, stderr io.Writer, o options) int {
 		fmt.Fprintln(stderr, "proven:", err)
 		return 2
 	}
-	proof, reason, err := o.prove(sha)
+	commits, err := o.firstParents(sha, maxCommits)
+	if err != nil {
+		fmt.Fprintln(stderr, "proven:", err)
+		return 2
+	}
+	proof, _, err := o.prove(commits)
 	if err != nil {
 		fmt.Fprintln(stderr, "proven:", err)
 		return 2
 	}
 	if proof == "" {
-		fmt.Fprintf(stderr, "proven: %s is not proven: %s\n", short(sha), reason)
+		fmt.Fprintf(stderr, "proven: %s is not proven: no successful run on main or on a pull request into main tested this tree\n", short(sha))
 		return 1
 	}
 	fmt.Fprintln(stdout, proof)
@@ -92,38 +103,134 @@ func baseCmd(headArg string, stdout, stderr io.Writer, o options) int {
 		fmt.Fprintln(stderr, "proven:", err)
 		return 2
 	}
-	commits, err := o.firstParents(head, 50)
+	commits, err := o.firstParents(head, maxCommits)
 	if err != nil {
 		fmt.Fprintln(stderr, "proven:", err)
 		return 2
 	}
-	for _, sha := range commits {
-		proof, _, err := o.prove(sha)
+	for len(commits) > 0 {
+		proof, read, err := o.prove(commits)
 		if err != nil {
 			fmt.Fprintln(stderr, "proven:", err)
 			return 2
 		}
 		if proof != "" {
 			fmt.Fprintln(stderr, proof)
-			fmt.Fprintln(stdout, sha)
+			fmt.Fprintln(stdout, commits[0])
 			return 0
 		}
+		commits = commits[read:]
 	}
-	fmt.Fprintf(stderr, "proven: no proven commit in the first 50 first-parent commits of %s\n", short(head))
+	fmt.Fprintf(stderr, "proven: no proven commit in the first %d first-parent commits of %s\n", maxCommits, short(head))
 	return 1
 }
 
-// prove checks the rules in preference order. The pull-request rule goes first: a
-// landed commit often also has a later push run, and the pull request is the proof
-// that says its tree already passed before the push.
-func (o options) prove(sha string) (proof, reason string, err error) {
-	if proof, err = o.provePullRequest(sha); err != nil || proof != "" {
-		return proof, "", err
+func (o options) prove(commits []string) (proof string, read int, err error) {
+	for i, sha := range commits {
+		own, failed, err := o.proveOwnRun(sha)
+		if err != nil {
+			return "", 0, err
+		}
+		if own != "" {
+			if proof == "" {
+				proof = own
+			}
+			return proof, i + 1, nil
+		}
+		if failed {
+			return "", i + 1, nil
+		}
+		merged, err := o.proveMerge(sha)
+		if err != nil {
+			return "", 0, err
+		}
+		if merged == "" {
+			return "", i + 1, nil
+		}
+		if proof == "" {
+			proof = merged
+		}
 	}
-	if proof, err = o.provePush(sha); err != nil || proof != "" {
-		return proof, "", err
+	return "", len(commits), nil
+}
+
+func (o options) proveOwnRun(sha string) (proof string, failed bool, err error) {
+	if proof, err := o.provePullRequest(sha); err != nil || proof != "" {
+		return proof, false, err
 	}
-	return "", "no successful push to main and no successful pull request into main", nil
+	return o.provePush(sha)
+}
+
+func (o options) proveMerge(sha string) (string, error) {
+	var pulls []pullRequest
+	if err := o.get(o.pullsEndpoint(sha), &pulls); err != nil {
+		return "", err
+	}
+	for _, p := range pulls {
+		if p.MergedAt == "" || p.MergeCommitSHA != sha || p.Base.Ref != branchMain {
+			continue
+		}
+		run, tested, err := o.lastTested(p)
+		if err != nil {
+			return "", err
+		}
+		if tested == "" {
+			continue
+		}
+		same, err := o.sameTree(tested, sha)
+		if err != nil {
+			return "", err
+		}
+		if !same {
+			continue
+		}
+		current, err := o.containsParent(p.Head.SHA, sha)
+		if err != nil {
+			return "", err
+		}
+		if current {
+			return fmt.Sprintf("run %d: pull request #%d tested the same tree", run, p.Number), nil
+		}
+	}
+	return "", nil
+}
+
+func (o options) lastTested(p pullRequest) (id int64, tested string, err error) {
+	var runs workflowRuns
+	if err := o.get(o.runsEndpoint("pull_request", p.Head.SHA), &runs); err != nil {
+		return 0, "", err
+	}
+	var last workflowRun
+	for _, r := range runs.WorkflowRuns {
+		if r.ID > last.ID {
+			last = r
+		}
+	}
+	if !isSuccessfulPRRun(last, p.Head.SHA) {
+		return 0, "", nil
+	}
+	for _, w := range last.ReferencedWorkflows {
+		if w.Ref == fmt.Sprintf("refs/pull/%d/merge", p.Number) && strings.Contains(w.Path, testPath) {
+			return last.ID, w.SHA, nil
+		}
+	}
+	return 0, "", nil
+}
+
+func (o options) sameTree(tested, landed string) (bool, error) {
+	var c struct {
+		Tree    gitRef   `json:"tree"`
+		Parents []gitRef `json:"parents"`
+	}
+	if err := o.get("repos/"+o.repo+"/git/commits/"+tested, &c); err != nil {
+		return false, err
+	}
+	out, err := o.git("show", "-s", "--format=%T %P", landed)
+	if err != nil {
+		return false, err
+	}
+	ids := strings.Fields(out)
+	return len(ids) > 1 && len(c.Parents) > 0 && c.Tree.SHA == ids[0] && c.Parents[0].SHA == ids[1], nil
 }
 
 func (o options) provePullRequest(sha string) (string, error) {
@@ -202,17 +309,53 @@ func (o options) proveCandidates(runID int64, candidates []pullRequest, sha stri
 	return ""
 }
 
-func (o options) provePush(sha string) (string, error) {
+func (o options) provePush(sha string) (proof string, failed bool, err error) {
 	var runs workflowRuns
 	if err := o.get(o.runsEndpoint("push", sha), &runs); err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, r := range runs.WorkflowRuns {
 		if isSuccessfulPushRun(r, sha, branchMain) {
-			return fmt.Sprintf("run %d: push to main", r.ID), nil
+			return fmt.Sprintf("run %d: push to main", r.ID), false, nil
+		}
+		if r.HeadBranch != branchMain || failed {
+			continue
+		}
+		if failed, err = o.hasFailure(r); err != nil {
+			return "", false, err
 		}
 	}
-	return "", nil
+	return "", failed, nil
+}
+
+func (o options) hasFailure(r workflowRun) (bool, error) {
+	if r.Attempt > 1 || (r.Status == "completed" && r.Conclusion != "cancelled") {
+		return true, nil
+	}
+	var page struct {
+		Total int `json:"total_count"`
+		Jobs  []struct {
+			Name       string `json:"name"`
+			Conclusion string `json:"conclusion"`
+		} `json:"jobs"`
+	}
+	if err := o.get(fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", o.repo, r.ID), &page); err != nil {
+		return false, err
+	}
+	if page.Total > len(page.Jobs) {
+		return true, nil
+	}
+	for _, j := range page.Jobs {
+		if !strings.HasPrefix(j.Name, "test / ") {
+			continue
+		}
+		switch j.Conclusion {
+		case "", success, "skipped", "cancelled":
+		default:
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func isSuccessfulPushRun(r workflowRun, sha, branch string) bool {
@@ -249,7 +392,16 @@ type workflowRun struct {
 	HeadSHA      string           `json:"head_sha"`
 	Status       string           `json:"status"`
 	Conclusion   string           `json:"conclusion"`
+	Attempt      int              `json:"run_attempt"`
 	PullRequests []runPullRequest `json:"pull_requests"`
+
+	ReferencedWorkflows []referencedWorkflow `json:"referenced_workflows"`
+}
+
+type referencedWorkflow struct {
+	Path string `json:"path"`
+	Ref  string `json:"ref"`
+	SHA  string `json:"sha"`
 }
 
 type runPullRequest struct {
@@ -263,6 +415,8 @@ type pullRequest struct {
 	Head   struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
+	MergedAt       string `json:"merged_at"`
+	MergeCommitSHA string `json:"merge_commit_sha"`
 }
 
 type gitRef struct {
@@ -323,6 +477,20 @@ func (o options) isAncestor(base, head string) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("git merge-base --is-ancestor: %w: %s", err, strings.TrimSpace(stderr.String()))
+}
+
+func (o options) containsParent(head, landed string) (bool, error) {
+	parent, err := o.resolve(landed + "^1")
+	if err != nil {
+		return false, err
+	}
+	var c struct {
+		MergeBase gitRef `json:"merge_base_commit"`
+	}
+	if err := o.get("repos/"+o.repo+"/compare/"+parent+"..."+head+"?per_page=1", &c); err != nil {
+		return false, err
+	}
+	return c.MergeBase.SHA == parent, nil
 }
 
 func ghAPI(endpoint string) ([]byte, error) {
