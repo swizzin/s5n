@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/hack/internal/appset"
 	"github.com/swizzin/s5n/internal/catalog"
 )
 
@@ -205,7 +206,7 @@ func Cells(cat *catalog.Catalog, keep []string) ([]Cell, error) {
 		}
 		out = append(out, Cell{
 			App:         app.Name,
-			Apps:        strings.Join(Closure(cat, app.Name), " "),
+			Apps:        strings.Join(appset.Closure(cat, app.Name), " "),
 			Exposure:    exposure(app),
 			Login:       login(app),
 			ClientPaths: strings.Join(app.ClientPaths, " "),
@@ -369,40 +370,4 @@ func login(app catalog.App) string {
 		return string(catalog.LoginPortal)
 	}
 	return string(app.Login)
-}
-
-// Closure is the apps one cell runs: the app itself and, before it, the apps it needs.
-// Each `requires` entry is a set with one member present, so the first member is the
-// one a bare cell brings -- jfa-go brings Jellyfin, Tautulli Plex -- and a requirement
-// that has requirements of its own is followed. An app the catalog does not hold
-// yields itself alone, so a cell names its app even when the entry is gone.
-func Closure(cat *catalog.Catalog, name string) []string {
-	byName := make(map[string]catalog.App, len(cat.Apps()))
-	for _, app := range cat.Apps() {
-		byName[app.Name] = app
-	}
-	return closure(byName, name)
-}
-
-// closure is Closure over entries by name, for the test with a chain no catalog holds.
-func closure(byName map[string]catalog.App, name string) []string {
-	var out []string
-	seen := map[string]bool{}
-	var add func(string)
-	add = func(app string) {
-		if seen[app] {
-			return
-		}
-		seen[app] = true
-		if entry, ok := byName[app]; ok {
-			for _, group := range entry.Requires {
-				if len(group) > 0 {
-					add(group[0])
-				}
-			}
-		}
-		out = append(out, app)
-	}
-	add(name)
-	return out
 }

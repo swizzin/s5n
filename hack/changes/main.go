@@ -48,11 +48,14 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -174,7 +177,7 @@ func (r repo) e2e(base, head string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	return (selector{read: r.blob, patch: r.patch}).decide(changed, base, head), nil
+	return (selector{read: r.blob, patch: r.patch, chart: r.chart}).decide(changed, base, head), nil
 }
 
 // pr is a pull request's verdict: the same as a push's, over the paths the pull request
@@ -195,7 +198,7 @@ func (r repo) pr(base, head string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	return (selector{read: r.blob, patch: r.patch}).decide(changed, from, head), nil
+	return (selector{read: r.blob, patch: r.patch, chart: r.chart}).decide(changed, from, head), nil
 }
 
 // bump is a bump's own diff, scoped by the two files a release moves: a pull request into
@@ -217,7 +220,7 @@ func (r repo) bump(base, head string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	return (selector{read: r.blob, patch: r.patch}).bump(changed, from, head), nil
+	return (selector{read: r.blob, patch: r.patch, chart: r.chart}).bump(changed, from, head), nil
 }
 
 // jobs is the five cheap jobs a diff can reach, asked for the step's own two verdicts: an
@@ -238,7 +241,7 @@ func (r repo) jobs(base, head string) (Jobs, error) {
 	if err != nil {
 		return Jobs{}, err
 	}
-	return (selector{read: r.blob, patch: r.patch}).jobs(changed, from, head), nil
+	return (selector{read: r.blob, patch: r.patch, chart: r.chart}).jobs(changed, from, head), nil
 }
 
 // ensure gives the checkout the commits a bump's diff needs. The called run tests the
@@ -267,6 +270,37 @@ func (r repo) blob(rev, path string) ([]byte, error) {
 		return nil, nil
 	}
 	return nil, err
+}
+
+func (r repo) chart(rev, dir string) error {
+	out, err := r.git("archive", "--format=tar", rev, chartDir)
+	if err != nil {
+		return err
+	}
+	files := tar.NewReader(strings.NewReader(out))
+	for {
+		entry, err := files.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.Typeflag == tar.TypeXGlobalHeader || entry.Typeflag == tar.TypeDir {
+			continue
+		}
+		if entry.Typeflag != tar.TypeReg || !filepath.IsLocal(entry.Name) {
+			return fmt.Errorf("%s is no regular file", entry.Name)
+		}
+		raw, err := io.ReadAll(files)
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(dir, entry.Name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, raw, 0o600)); err != nil {
+			return err
+		}
+	}
 }
 
 // patch is one path's -U0 unified diff: a workflow's pin is a fact about the lines that
