@@ -1,0 +1,39 @@
+auth:
+  edge: true
+login: example
+gateway:
+  host: box.example.com
+storage:
+  data:
+    existingClaim: box-data
+  config:
+    existingClaim: box-config
+apps:
+  qbittorrent:
+    authBypass:
+      - 10.244.0.0/16
+    torrent:
+      port: 30080
+  transmission:
+    torrent:
+      port: 30082
+  rtorrent:
+    torrent:
+      port: 30083
+  deluge:
+    torrent:
+      port: 30079
+    thinClient:
+      port: 30084
+  syncthing:
+    sync:
+      port: 30081
+  jellyfin:
+    knownProxies:
+      - 10.244.0.0/16
+  navidrome:
+    trustedProxies:
+      - 10.244.0.0/16
+  nzbget:
+    authorizedIP:
+      - 10.244.0.0/16

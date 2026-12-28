@@ -16,7 +16,7 @@ import (
 // It is an allowlist and not a pattern of "looks like an app" because the default has to
 // be the safe one: a path on no rule selects every app, since a file the tests do not own
 // can change what any of them asserts. internal/wiring/wiring.go reads every app's catalog
-// entry and templates/workloads.yaml draws every pod, so neither can name one app.
+// entry, so it cannot name one app.
 //
 // The rules are deliberately few. A package named for its app -- internal/migrate/deluge,
 // internal/wiring/bazarr.go, hack/e2e/apps/sonarr.sh -- is that app's by its name, and a
@@ -119,6 +119,7 @@ func scenarioList(api, swizzin bool) []string {
 const (
 	k0sScript  = "hack/e2e-k0s.sh"
 	k0sSumsDir = "hack/k0s-sums/"
+	kindScript = "hack/e2e-kind.sh"
 )
 
 func isK0sPath(path string) bool {
@@ -233,6 +234,7 @@ var notAnApp = map[string]string{"hostconf": "box's own /etc/s5n/box.yaml"}
 type selector struct {
 	read  func(rev, path string) ([]byte, error)
 	patch func(base, head, path string) ([]byte, error)
+	chart func(rev, dir string) error
 }
 
 // decide is what a main change runs: the e2e by whether it can reach one, and the cheap
@@ -311,6 +313,7 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	all := false
 	api := false
 	swizzin := false
+	kind := false
 	for _, c := range rest {
 		// Both sides of a rename: a file that left a shared package changes it, so the
 		// path it came from is a change the head no longer shows.
@@ -318,6 +321,11 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 			if isK0sPath(path) {
 				rows = append(rows, path+" -> the platform scenarios")
 				pins = true
+				continue
+			}
+			if path == kindScript {
+				rows = append(rows, path+" -> e2e-kind")
+				kind = true
 				continue
 			}
 			if isAPI(path) {
@@ -353,6 +361,10 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 			v := platformOnly(rows)
 			v.OldBox = oldBox
 			return v
+		}
+		if kind {
+			rows = append(rows, "selection: e2e-kind alone")
+			return Verdict{Run: true, OldBox: oldBox, Reason: strings.Join(rows, "\n")}
 		}
 		// Every changed path is outside the app entries a chart file keeps, which is a
 		// comment: a parsed diff sees nothing an e2e asserts.
@@ -539,6 +551,9 @@ func chartFileAt(path string) (chartFile, bool) {
 // is not on the allowlist at all -- which is every app.
 func (s selector) pathApps(c change, base, head string, names map[string]bool) (apps []string, lines []string, all bool) {
 	path := c.path
+	if path == workloadsFile {
+		return s.templateApps(c, base, head, names)
+	}
 	for _, f := range chartFiles {
 		if f.path == path {
 			return s.chartApps(f, base, head, names)

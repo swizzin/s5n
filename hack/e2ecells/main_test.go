@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/swizzin/s5n/hack/internal/appset"
 	"github.com/swizzin/s5n/internal/catalog"
 )
 
@@ -94,37 +95,6 @@ func TestACellRunsEachAppOnce(t *testing.T) {
 			}
 			seen[app] = true
 		}
-	}
-}
-
-// TestAClosureFollowsAChain: a requirement with a requirement of its own is followed,
-// in the order the apps start.
-func TestAClosureFollowsAChain(t *testing.T) {
-	byName := map[string]catalog.App{
-		"top":    {Name: "top", Requires: [][]string{{"middle"}}},
-		"middle": {Name: "middle", Requires: [][]string{{"base", "other"}}},
-		"base":   {Name: "base"},
-		"other":  {Name: "other"},
-		"lonely": {Name: "lonely", Calls: []string{"top"}},
-	}
-	if got := strings.Join(closure(byName, "top"), " "); got != "base middle top" {
-		t.Errorf("closure(top) = %q, want %q", got, "base middle top")
-	}
-	// A `calls` edge is not a requirement, and an app the catalog dropped is still
-	// its own cell.
-	if got := strings.Join(closure(byName, "lonely"), " "); got != "lonely" {
-		t.Errorf("closure(lonely) = %q, want %q", got, "lonely")
-	}
-	if got := strings.Join(closure(byName, "gone"), " "); got != "gone" {
-		t.Errorf("closure(gone) = %q, want %q", got, "gone")
-	}
-	// A requirement naming itself or looping back terminates.
-	loop := map[string]catalog.App{
-		"a": {Name: "a", Requires: [][]string{{"b"}}},
-		"b": {Name: "b", Requires: [][]string{{"a"}}},
-	}
-	if got := strings.Join(closure(loop, "a"), " "); got != "b a" {
-		t.Errorf("closure(a) over a loop = %q, want %q", got, "b a")
 	}
 }
 
@@ -372,14 +342,10 @@ func TestOverlappingCellsStayApart(t *testing.T) {
 // only for the pairs chosen above.
 func TestAShardNeverRepeatsAnApp(t *testing.T) {
 	cat := load(t)
-	byName := map[string]catalog.App{}
-	for _, app := range cat.Apps() {
-		byName[app.Name] = app
-	}
 	for _, s := range mustShards(t, cat, "") {
 		ran := map[string]bool{}
 		for _, cell := range shardCells(t, s) {
-			for _, app := range closure(byName, cell.App) {
+			for _, app := range appset.Closure(cat, cell.App) {
 				if ran[app] {
 					t.Errorf("shard %q runs %s in two of its cells", s.Name, app)
 				}
