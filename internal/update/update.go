@@ -251,6 +251,8 @@ type Result struct {
 
 	answerPending bool
 	answerWaits   bool
+	pinsWait      []pin.Answer
+	pinsHold      map[string]any
 	revision      int
 	playbackNext  []PlaybackHold
 	restartsErr   error
@@ -598,7 +600,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if opts.Retry {
 		res.Retried = newestHeld(state.Failed)
 		if res.Retried == "" {
-			if opts.GrantAnswerChanged {
+			if opts.GrantAnswerChanged || len(state.PinsFailed) > 0 {
 				// A changed AppArmor answer still re-applies the current release.
 				opts.Retry = false
 			} else {
@@ -635,7 +637,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		// A held release the box already runs, or one it has moved past, is a step
 		// that ended: a passing step drops the failures at or below it.
 		if cmp, cmpErr := compareVersions(res.Retried, installed.ChartVersion); cmpErr != nil || cmp <= 0 {
-			if opts.GrantAnswerChanged {
+			if opts.GrantAnswerChanged || len(state.PinsFailed) > 0 {
 				opts.Retry, res.Retried, res.notReady = false, "", nil
 			} else {
 				res.NothingHeld = true
@@ -768,6 +770,16 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	failures := stillFailed(state.PinsFailed, answers)
+	if !opts.Check {
+		res.state.PinsFailed = failures
+	}
+	if opts.Timer {
+		if answers, res.pinsWait, res.pinsHold, err = u.holdFailedPins(ctx, namespace, answers, failures, fromChart, installed.Values, values); err != nil {
+			return res, err
+		}
+		overlayValues(values, res.pinsHold)
+	}
 	res.pinAnswers = answers
 	res.pinDigests = pin.Digests(answers)
 	res.pinWarnings = pin.Warnings(answers)
@@ -806,6 +818,9 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	if len(res.pinsWait) > 0 {
+		withoutWaiting(res.Steps, res.pinsWait)
+	}
 	// The chart refuses this pin too, but only at a step's render, with its apps stopped.
 	for _, step := range res.Steps {
 		if err := release.CheckWiringPin(stepCharts[step.To].AppVersion, values); err != nil {
@@ -817,6 +832,9 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	applyOpts.PinDigests = res.pinDigests
 	if res.answerWaits {
 		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, appArmorOff())
+	}
+	if len(res.pinsHold) > 0 {
+		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, res.pinsHold)
 	}
 	pb := u.planPlayback(ctx, sb, namespace, fromChart, toChart, res.Steps, stepCharts, values, installed.Values, holds, records, cat, res.state.Playback, installed.ChartVersion, target, now, applyOpts)
 	res.playback = pb
@@ -1082,6 +1100,11 @@ func reportPlanRows(r say.Reporter, res Result, opts Options) {
 			Facts:   []string{"the change failed on " + res.Installed + ". The timer will try it again with the next release"},
 			Command: "sudo box update"})
 	}
+	for _, a := range res.pinsWait {
+		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: a.App,
+			Facts:   []string{"the update to " + a.Tag + " failed. The timer will try again when that tag is rebuilt"},
+			Command: "sudo box update"})
+	}
 	playbackWarnings, playbackRows := playbackRows(res, opts)
 	for _, warning := range playbackWarnings {
 		r.Warn(warning)
@@ -1119,7 +1142,7 @@ func newestHeld(failed []string) string {
 // has never rendered with a digest.
 func anyPinMoves(answers []pin.Answer) bool {
 	for _, answer := range answers {
-		if answer.Digest != "" && (answer.Recorded == "" || answer.Moved()) {
+		if pinMoves(answer) {
 			return true
 		}
 	}
@@ -1258,6 +1281,10 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		}
 	}
 
+	if err := u.liftHolds(res, step); err != nil {
+		handle.Failed(err)
+		return err
+	}
 	if err := keepEarlierCopies(ctx, cluster, &step); err != nil {
 		handle.Failed(err)
 		return err
@@ -1316,6 +1343,9 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 	applyOpts.PinDigests = res.pinDigests
 	if res.answerWaits {
 		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, appArmorOff())
+	}
+	if len(res.pinsHold) > 0 {
+		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, res.pinsHold)
 	}
 	if len(step.PlaybackOverlay) > 0 {
 		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, step.PlaybackOverlay)
@@ -1490,6 +1520,8 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 		}
 	}
 
+	heldPin := gate == gateApply && step.From == step.To && holdPins(cctx, cluster, res, step)
+
 	// Read Helm's answer now, not box's assumption about the step.
 	state, stateErr := rel.State(cctx)
 	msg := fmt.Sprintf("update %s to %s: ", res.Name, step.To)
@@ -1530,7 +1562,7 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 			}
 		}
 	}
-	if recordErr := u.recordFailed(res, step, revision, gate, msg); recordErr != nil {
+	if recordErr := u.recordFailed(res, step, revision, gate, msg, heldPin); recordErr != nil {
 		return fmt.Errorf("%s; the record could not be written: %w", msg, recordErr)
 	}
 	// The notice's release is Helm's answer, read above, never a guess.
@@ -2052,12 +2084,13 @@ func (u *Updater) recordOK(res *Result, step StepPlan, revision int, rolledBack 
 	if !res.answerWaits {
 		res.state.AppArmorFailed = ""
 	}
+	res.state.PinsFailed = withoutMoved(res.state.PinsFailed, withoutNames(step.Moving, rolledBack))
 	return u.State.Save(res.state)
 }
 
 // recordFailed records the release so later runs skip it until something newer
 // exists.
-func (u *Updater) recordFailed(res *Result, step StepPlan, revision int, gate, detail string) error {
+func (u *Updater) recordFailed(res *Result, step StepPlan, revision int, gate, detail string, heldPin bool) error {
 	res.state.LastStep = &StepRecord{
 		From:        step.From,
 		To:          step.To,
@@ -2069,7 +2102,7 @@ func (u *Updater) recordFailed(res *Result, step StepPlan, revision int, gate, d
 		Moved:       step.Moving,
 		Gate:        gate,
 	}
-	if !containsVersion(res.state.Failed, step.To) {
+	if !heldPin && !containsVersion(res.state.Failed, step.To) {
 		res.state.Failed = append(res.state.Failed, step.To)
 	}
 	if res.answerPending && step.From == step.To {

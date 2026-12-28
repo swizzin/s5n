@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/swizzin/s5n/internal/pin"
+	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/snapshot"
 )
 
@@ -349,5 +351,112 @@ func TestAnUnrecordedTagPinMovesABoxThatIsCurrent(t *testing.T) {
 	}
 	if len(store.pins) != 1 || store.pins[0].Digest != digestB {
 		t.Fatalf("pins = %+v, want the resolved digest recorded", store.pins)
+	}
+}
+
+func failedPinHarness(t *testing.T, recorded string) (*harness, *fakeResolver, *fakePins) {
+	t.Helper()
+	const image = "registry.example.com/seedbox/sonarr"
+	h := newHarness(t)
+	h.tagPinValues(t, "5.0")
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestC)
+	resolver := &fakeResolver{answers: map[string]string{image + ":5.0": digestB}}
+	var records []snapshot.Pin
+	h.runs("sonarr", snapshot.ImageRef{Repository: image, Tag: "5.0.0", Digest: digestC})
+	if recorded != "" {
+		h.runs("sonarr", snapshot.ImageRef{Repository: image, Tag: "5.0", Digest: recorded})
+		records = []snapshot.Pin{{App: "sonarr", Repository: image, Tag: "5.0", Digest: recorded, Chart: "0.4.0", Resolved: h.now}}
+	}
+	store := h.withPins(resolver, records)
+	h.app.errFor["0.4.0"] = errors.New("admission denied the pod")
+	return h, resolver, store
+}
+
+func (h *harness) wake(t *testing.T) (Result, error) {
+	t.Helper()
+	return h.u.Run(t.Context(), Options{Apply: release.Options{GrantPath: h.grant, ValuesPath: h.values}, Timer: true})
+}
+
+func TestTheTimerTriesAFailedPinMoveOnce(t *testing.T) {
+	for name, recorded := range map[string]string{"a rebuilt tag": digestA, "a tag box never ran": ""} {
+		t.Run(name, func(t *testing.T) {
+			h, _, store := failedPinHarness(t, recorded)
+			if _, err := h.wake(t); err == nil {
+				t.Fatalf("the refused apply passed:\n%s", h.out)
+			}
+			if got := h.state.state; !slices.Equal(HeldPins(got.PinsFailed), []string{"sonarr"}) || len(got.Failed) != 0 {
+				t.Fatalf("state = %+v, want sonarr's digest held and no failed release", got)
+			}
+			applies := len(h.app.calls)
+			for range 3 {
+				res, err := h.wake(t)
+				if err != nil || !res.Current {
+					t.Fatalf("a held pin: current = %v, err = %v\n%s", res.Current, err, h.out)
+				}
+			}
+			if len(h.snaps.takes) != 1 || len(h.app.calls) != applies {
+				t.Fatalf("copied %d times and applied %d more times, want one copy and no apply", len(h.snaps.takes), len(h.app.calls)-applies)
+			}
+			if !strings.Contains(h.out.String(), "the update to 5.0 failed. The timer will try again when that tag is rebuilt") {
+				t.Errorf("the run doesn't say sonarr waits:\n%s", h.out)
+			}
+			if recorded != "" && store.pins[0].Digest != recorded {
+				t.Fatalf("pins = %+v, want the old digest kept", store.pins)
+			}
+		})
+	}
+}
+
+func TestTheTimerTakesTheNextRebuildOfAHeldPin(t *testing.T) {
+	for name, recorded := range map[string]string{"a rebuilt tag": digestA, "a tag box never ran": ""} {
+		t.Run(name, func(t *testing.T) {
+			h, resolver, store := failedPinHarness(t, recorded)
+			if _, err := h.wake(t); err == nil {
+				t.Fatal("the refused apply passed")
+			}
+			resolver.answers["registry.example.com/seedbox/sonarr:5.0"] = digestC
+			delete(h.app.errFor, "0.4.0")
+			if _, err := h.wake(t); err != nil {
+				t.Fatalf("%v\n%s", err, h.out)
+			}
+			if len(h.state.state.PinsFailed) != 0 || store.pins[0].Digest != digestC {
+				t.Fatalf("failed %v, pins %+v", h.state.state.PinsFailed, store.pins)
+			}
+		})
+	}
+}
+
+func TestAPersonsUpdateTriesAHeldPinAgain(t *testing.T) {
+	h, _, store := failedPinHarness(t, digestA)
+	if _, err := h.wake(t); err == nil {
+		t.Fatal("the refused apply passed")
+	}
+	if _, err := h.run(t, true); err != nil || len(h.state.state.PinsFailed) != 1 {
+		t.Fatalf("--check: err %v, held %v, want the hold kept", err, h.state.state.PinsFailed)
+	}
+	delete(h.app.errFor, "0.4.0")
+	if _, err := h.run(t, false); err != nil {
+		t.Fatalf("%v\n%s", err, h.out)
+	}
+	if len(h.state.state.PinsFailed) != 0 || store.pins[0].Digest != digestB {
+		t.Fatalf("failed %v, pins %+v, want the new digest recorded", h.state.state.PinsFailed, store.pins)
+	}
+}
+
+func TestAPinWhoseAppAlreadyMovedIsNotHeld(t *testing.T) {
+	h, _, _ := failedPinHarness(t, digestA)
+	moved := snapshot.ImageRef{Repository: "registry.example.com/seedbox/sonarr", Tag: "5.0", Digest: digestB}
+	h.app.onFail = func() { h.runs("sonarr", moved) }
+	if _, err := h.wake(t); err == nil {
+		t.Fatal("the refused apply passed")
+	}
+	if len(h.state.state.PinsFailed) != 0 {
+		t.Fatalf("held %v, and sonarr already runs the new image: the next render would put the old one over its config", h.state.state.PinsFailed)
+	}
+	if _, err := h.wake(t); err == nil {
+		t.Fatal("the next run didn't try again")
+	}
+	if len(h.snaps.takes) != 1 {
+		t.Fatalf("copied %d times, want the first copy kept", len(h.snaps.takes))
 	}
 }
