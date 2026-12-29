@@ -200,6 +200,57 @@ func TestTheRollbackCommandNeedsASnapshotFromTheLastStep(t *testing.T) {
 	}
 }
 
+func TestTheRollbackCommandIsNotNamedAfterARollbackByHand(t *testing.T) {
+	const (
+		repo = "registry.example.com/seedbox/radarr"
+		old  = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		next = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		step = "0.5.1-0.5.2-20261115T031500Z"
+	)
+	pinned := func(image map[string]any) map[string]any {
+		return map[string]any{"apps": map[string]any{"radarr": map[string]any{"image": image}}}
+	}
+	for _, c := range []struct {
+		name   string
+		held   string
+		values map[string]any
+		want   string
+	}{
+		{name: "not rolled back", want: "box rollback radarr"},
+		{name: "rolled back", held: step, want: "box logs radarr"},
+		{name: "rolled back from an older update", held: "0.5.0-0.5.1-20261101T031500Z", want: "box rollback radarr"},
+		{name: "rolled back with --pin", values: pinned(map[string]any{"tag": "6.0", "digest": old}), want: "box logs radarr"},
+		{name: "pinned to the new image", values: pinned(map[string]any{"digest": next}), want: "box rollback radarr --pin"},
+		{name: "pinned to a tag that was rebuilt", values: pinned(map[string]any{"tag": "6.0"}), want: "box rollback radarr --pin"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, ".box", "snapshots", step, "radarr")
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			manifest := `{"app":"radarr","image":{"repository":"` + repo + `","tag":"6.0","digest":"` + old + `"},"movedTo":{"repository":"` + repo + `","tag":"6.0","digest":"` + next + `"},"globs":["config.xml"],"files":[]}`
+			if err := os.WriteFile(filepath.Join(dir, snapshot.ManifestName), []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.held != "" {
+				if err := snapshot.SaveHolds(root, []snapshot.Hold{{
+					App: "radarr", Snapshot: c.held, By: snapshot.ByRollback, Since: time.Now(),
+					At:       snapshot.ImageRef{Repository: repo, Tag: "6.0", Digest: old},
+					Avoiding: snapshot.ImageRef{Repository: repo, Tag: "6.0", Digest: next},
+				}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := healthRead{ConfigRoot: root, Values: c.values}
+			state := update.State{LastStep: &update.StepRecord{From: "0.5.1", To: "0.5.2", Moved: []string{"radarr"}}}
+			if got := h.command("radarr", state); got != c.want {
+				t.Errorf("command = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestAHealthReadThatFailsIsOneLine(t *testing.T) {
 	state := &healthState{state: update.State{Health: map[string]update.AppHealth{"sonarr": {Ready: true}}}}
 	var buf bytes.Buffer

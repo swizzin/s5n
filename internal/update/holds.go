@@ -85,6 +85,14 @@ func holdFor(holds []snapshot.Hold, app string) (snapshot.Hold, bool) {
 	return snapshot.Hold{}, false
 }
 
+func RolledBack(values map[string]any, holds []snapshot.Hold, app, step string, copied snapshot.ImageRef) bool {
+	if tag, digest := pinOf(values, app); tag != "" || digest != "" {
+		return digest == copied.Digest && (digest != "" || tag == copied.Tag)
+	}
+	h, ok := holdFor(holds, app)
+	return ok && h.Snapshot == step
+}
+
 // holdLapsed reports whether a release pins something other than the image a
 // rollback avoided, using sameImage's identity. The tag fallback matters: a
 // release pinning no digest would otherwise leave the hold forever, because ""
