@@ -13,9 +13,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/swizzin/s5n/internal/runlog"
 )
 
 // Doer is the subset of *http.Client the clients need, so tests can inject a
@@ -180,6 +183,24 @@ func (c *Client) PostForm(ctx context.Context, path string, form url.Values, out
 	return text, err
 }
 
+var secretParam = regexp.MustCompile(`((?:apikey|[?&;]p)=)[^&\s"'<]+`)
+
+func redact(text string) string {
+	return secretParam.ReplaceAllString(text, "${1}"+runlog.Redacted)
+}
+
+func redactError(err error) error {
+	var uerr *url.Error
+	if !errors.As(err, &uerr) {
+		return err
+	}
+	uerr.URL = redact(uerr.URL)
+	if inner := uerr.Err.Error(); redact(inner) != inner {
+		uerr.Err = errors.New(redact(inner))
+	}
+	return err
+}
+
 func (c *Client) sendJSON(ctx context.Context, method, path string, body, out any, text *string) error {
 	var payload []byte
 	if body != nil {
@@ -194,26 +215,27 @@ func (c *Client) sendJSON(ctx context.Context, method, path string, body, out an
 func (c *Client) send(ctx context.Context, method, path, contentType string, payload []byte, out any, text *string) error {
 	req, err := c.request(ctx, method, path, contentType, payload)
 	if err != nil {
-		return err
+		return redactError(err)
 	}
+	addr := redact(req.URL.String())
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, req.URL, err)
+		return fmt.Errorf("%s %s: %w", method, addr, redactError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return fmt.Errorf("%s %s: read response: %w", method, req.URL, err)
+		return fmt.Errorf("%s %s: read response: %w", method, addr, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return &HTTPError{Method: method, URL: req.URL.String(), Status: resp.StatusCode, Body: string(data)}
+		return &HTTPError{Method: method, URL: addr, Status: resp.StatusCode, Body: redact(string(data))}
 	}
 	if text != nil {
 		*text = string(data)
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("%s %s: decode response: %w", method, req.URL, err)
+			return fmt.Errorf("%s %s: decode response: %w", method, addr, err)
 		}
 	}
 	return nil
