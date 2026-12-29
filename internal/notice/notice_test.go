@@ -59,6 +59,11 @@ func TestSentences(t *testing.T) {
 			want: "box.example.com: radarr is not ready (restarting, 4 restarts); box rollback radarr",
 		},
 		{
+			name: "an app that is not ready, with no reason to give",
+			n:    Health(o, "jackett", false, "", "box logs jackett"),
+			want: "box.example.com: jackett is not ready; box logs jackett",
+		},
+		{
 			name: "an app that is ready again",
 			n:    Health(o, "radarr", true, "", ""),
 			want: "box.example.com: radarr is ready again",
