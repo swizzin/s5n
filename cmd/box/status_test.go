@@ -732,6 +732,24 @@ func TestStatusHeldNamesItsReason(t *testing.T) {
 
 // TestStatusExitCode: 0 healthy, 1 a problem listed, 2 nothing could be read. The
 // screen is the same whatever the code.
+func TestStatusSaysAnAppIsStarting(t *testing.T) {
+	f := statusTest()
+	f.Apps = []update.Instance{{App: "sonarr", Name: "sonarr", NoPod: true, Starting: true}}
+	rows := statusAppRows(f)
+	if len(rows) != 1 || rows[0].Mark != say.MarkNote || rows[0].Command != "" || rows[0].Facts[0] != "starting" {
+		t.Errorf("rows = %+v, want a note that says starting", rows)
+	}
+}
+
+func TestStatusKeepsAPendingSignInWhileTheAppStarts(t *testing.T) {
+	f := statusTest()
+	f.Apps = []update.Instance{{App: "jfa-go", Name: "jfa-go", Starting: true}}
+	f.Wiring.Steps = []wiring.Step{{Name: "jellyfin/login", Result: "pending", Detail: "sign in to Jellyfin"}}
+	if got := statusScreenText(f); !strings.Contains(got, "not ready: jellyfin/login is pending") || statusCode(f) != 1 {
+		t.Errorf("status %d hides the sign-in a person has to fix:\n%s", statusCode(f), got)
+	}
+}
+
 func TestStatusExitCode(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -740,6 +758,12 @@ func TestStatusExitCode(t *testing.T) {
 	}{
 		{"healthy", func(f *statusFacts) { f.Apps = f.Apps[:1] }, 0},
 		{"an app not ready", func(f *statusFacts) {}, 1},
+		{"an app an apply is restarting", func(f *statusFacts) {
+			f.Apps = []update.Instance{{App: "sonarr", Name: "sonarr", NoPod: true, Starting: true}}
+		}, 0},
+		{"a stopped app whose rollout isn't done", func(f *statusFacts) {
+			f.Apps = []update.Instance{{App: "sonarr", Name: "sonarr", NoPod: true, Starting: true, StoppedToCopy: true}}
+		}, 1},
 		{"wiring failed", func(f *statusFacts) { f.Apps = f.Apps[:1]; f.Wiring.Status = "failed" }, 1},
 		{"the last update failed", func(f *statusFacts) {
 			f.Apps = f.Apps[:1]

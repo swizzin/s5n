@@ -2645,7 +2645,7 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   column: `qbittorrent 5.3.1-lt2.1 ready 12d`, an image that names only a digest as
   `@sha256:abcd1234`, and an age measured from when the pod's Ready condition became
   true. A pinned app says so at the end of its row, `pinned (follows 5.3-lt2.1)` for a
-  tag or `pinned` for a digest, and a held one says `held: rolled back from 6.3`
+  tag or `pinned` when it has a digest, and a held one says `held: rolled back from 6.3`
   instead; the values and the holds status already reads are the only sources. A
   playback-held app adds `held: update waiting for 1 stream` for an image-only hold or
   `held: update waiting (pod changes beyond its image)` for a whole-release hold, with
@@ -2655,6 +2655,8 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   pod that is not ready says why on the row (`not ready: restarting (3×, last 4m
   ago)`, `not ready: no pod`, `not ready: ImagePullBackOff`) and names `box logs
   <instance>`, the same command a health notice gives.
+  An app whose pod is being replaced says `starting`, and it isn't a problem. If the pod
+  crashes, can't start or isn't ready after 35 minutes, it is `not ready` again.
   A host reboot is not an app restarting: until it is ready again the row says
   `not ready: starting`, unless the app has exited since the boot or is in a crash loop.
   FileBrowser's pod waits for the login before the app starts: `not ready: waiting for the
@@ -2674,7 +2676,7 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   - **root CA** appears only when the box's root is on a key bootstrap replaces:
     `! root CA  P-256 key · bootstrap replaces it with a P-384 root`, with
     `sudo box bootstrap`. It is not a problem and does not change the exit code.
-**A problem is five things (proposed).** A failed release, an instance that is not Ready (no pod counts),
+**A problem is five things (proposed).** A failed release, an instance that is not Ready (no pod counts, an app that is starting doesn't),
 the last wiring run failed, a storage path at 90% used or more, the last update failed.
 Nothing else is: restarts on a ready pod, the guard not set, a hold and a pin are shown
 and are not problems.
