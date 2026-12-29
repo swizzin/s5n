@@ -460,3 +460,13 @@ func TestAPinWhoseAppAlreadyMovedIsNotHeld(t *testing.T) {
 		t.Fatalf("copied %d times, want the first copy kept", len(h.snaps.takes))
 	}
 }
+
+func TestATagPinOnTheImageTheReleaseShipsHoldsNothing(t *testing.T) {
+	repo := "registry.example.com/seedbox/sonarr"
+	answer := pin.Answer{Repository: repo, Tag: "5.4", Digest: digestA, Recorded: digestA}
+	for digest, want := range map[string]appMove{digestA: moveNone, digestB: moveHeld} {
+		if got, _ := pinnedMove(answer, true, snapshot.ImageRef{Repository: repo, Tag: "5.4.0", Digest: digest}); got != want {
+			t.Errorf("a release that ships %s decides %v, want %v", digest, got, want)
+		}
+	}
+}
