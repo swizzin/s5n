@@ -19,6 +19,8 @@ MOVED_TAG=e2e-moved
 RESTORED_TAG=e2e-restored
 # What the operator pins sonarr to by hand, so the app `box apply` moves comes back healthy.
 APPLIED_TAG=e2e-applied
+EARLIER_TAG=e2e-earlier
+REFUSED=s5n-e2e-refused-image
 # busybox 1.37.0, the base of release B's sonarr image: a migration that cannot serve.
 BUSYBOX_VERSION=1.37.0
 BUSYBOX_IMAGE=${BUSYBOX_IMAGE:-busybox:${BUSYBOX_VERSION}@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec}  # renovate: datasource=docker
@@ -270,6 +272,151 @@ if h.get("by") != "update":
     sys.exit(f"{app}'s hold was written by {h.get('by')!r}, want 'update'")
 print(f"  {path}: {app} held at {tag}@{digest}, avoiding {h['avoiding'].get('tag')}")
 PY
+}
+
+rebuild_image() { # rebuild_image <variable> <repository> <digest> <tag>
+  local node="${CLUSTER}-control-plane" ref="$2:$4" found
+  mkdir -p "$WORK/$4"
+  printf 'FROM %s@%s\nLABEL s5n.io/e2e="%s"\n' "$2" "$3" "$4" >"$WORK/$4/Dockerfile"
+  docker pull -q "$2@$3" >/dev/null || return 1
+  docker build -q -t "$ref" "$WORK/$4" >/dev/null || return 1
+  $KIND load docker-image --name "$CLUSTER" "$ref" >/dev/null || return 1
+  # awk reads every line: an early exit closes the pipe and kills the read with SIGPIPE.
+  found=$(docker exec "$node" ctr --namespace k8s.io images ls | awk -v ref="$ref" '$1 == ref {print $3}')
+  [ -n "$found" ] || { echo "the node does not say which digest $4 names"; return 1; }
+  # A loaded image is known by its tag only, and the kubelet asks for tag@digest:
+  # name the digest too, as a pull by digest would, or every pull goes to the registry.
+  docker exec "$node" ctr --namespace k8s.io images tag --force "$ref" "$2@${found}" >/dev/null || return 1
+  printf -v "$1" '%s' "$found"
+}
+
+recorded_pin() { # recorded_pin <app> [digest]
+  python3 - "$CONFIG_PATH/.box/pins.json" "$@" <<'PY'
+import json, sys
+path, app = sys.argv[1:3]
+doc = json.load(open(path))
+pin = next((p for p in doc["pins"] if p["app"] == app), None)
+if pin is None:
+    sys.exit(f"{path} records no pin for {app}")
+if len(sys.argv) > 3:
+    pin["digest"] = sys.argv[3]
+    json.dump(doc, open(path, "w"), indent=2)
+print(pin["digest"])
+PY
+}
+
+failed_pins_assert() { # failed_pins_assert <digest prowlarr is held from, or nothing>
+  python3 - "$WORK/update.json" "$1" <<'PY'
+import json, sys
+path, digest = sys.argv[1:3]
+state = json.load(open(path))
+held = [f["held"] for f in state.get("pinsFailed") or []]
+want = [{"prowlarr": digest}] if digest else []
+if held != want:
+    sys.exit(f"{path}: pinsFailed holds {held}, want {want}")
+if state.get("failed"):
+    sys.exit(f"{path}: a failed pin update holds a release too: {state['failed']}")
+print(f"  update.json: failed pin updates {held}")
+PY
+}
+
+says() { # says <file> <text>: the file has the text, wherever box wrapped its lines
+  grep -qF "$2" <<<"$(tr -s '[:space:]' ' ' <"$1")"
+}
+
+policy_answers() { # policy_answers <refused|allowed> <image>
+  local i out
+  for i in $(seq 1 60); do
+    out=$($K -n "$NS" set image statefulset/prowlarr "prowlarr=$2" --dry-run=server 2>&1) &&
+      { [ "$1" = allowed ] && return 0; }
+    [ "$1" = refused ] && grep -qF "$REFUSED" <<<"$out" && return 0
+    sleep 1
+  done
+  echo "Prowlarr's new image is not ${1} after 60 tries: ${out}"
+  return 1
+}
+
+failed_pin() { # failed_pin <prowlarr repository> <digest> <tag>
+  local repo=$1 digest=$2 tag=$3 built="" rebuilt uid copies
+  local flags=(--chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml"
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node --kubeconfig "$WORK/kubeconfig")
+
+  log "box pin prowlarr: it follows ${tag}, on an earlier build of that tag"
+  rebuild_image built "$repo" "$digest" "$EARLIER_TAG" || return 1
+  "$WORK/box" pin prowlarr "$tag" --yes "${flags[@]}" >"$WORK/pin.txt" 2>&1 ||
+    { cat "$WORK/pin.txt"; return 1; }
+  cat "$WORK/pin.txt"
+  rebuilt=$(recorded_pin prowlarr) || return 1
+  recorded_pin prowlarr "$built" >/dev/null || return 1
+  "$WORK/box" apply --yes "${flags[@]}" >"$WORK/pin-apply.txt" 2>&1 ||
+    { cat "$WORK/pin-apply.txt"; return 1; }
+  wait_image_ready prowlarr-0 "${repo}:${tag}@${built}" ||
+    { echo "prowlarr-0 is not ready on the earlier build of its pinned tag"; return 1; }
+
+  log "box update --timer: Kubernetes refuses Prowlarr's rebuilt image, so box keeps the one it has"
+  $K apply -f - >/dev/null <<EOF || return 1
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: s5n-e2e-refuse}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [apps], apiVersions: [v1], operations: [UPDATE], resources: [statefulsets], resourceNames: [prowlarr]}
+  validations:
+    - expression: "object.spec.template.spec.containers.all(c, !c.image.endsWith('${rebuilt}'))"
+      message: "${REFUSED}"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: s5n-e2e-refuse}
+spec: {policyName: s5n-e2e-refuse, validationActions: [Deny]}
+EOF
+  policy_answers refused "${repo}:${tag}@${rebuilt}" || return 1
+  copies=$(find "$CONFIG_PATH/.box/snapshots" -mindepth 2 -maxdepth 2 -name prowlarr | wc -l)
+  jellyfin_playback_due || return 1
+  if "$WORK/box" update --timer "${flags[@]}" >"$WORK/pin-refused.txt" 2>&1; then
+    cat "$WORK/pin-refused.txt"
+    echo "the timer's update passed although Kubernetes refuses the image"; return 1
+  fi
+  cat "$WORK/pin-refused.txt"
+  says "$WORK/pin-refused.txt" "$REFUSED" ||
+    { echo "the update failed for another reason than the refusal"; return 1; }
+  wait_image_ready prowlarr-0 "${repo}:${tag}@${built}" ||
+    { echo "prowlarr-0 is not back on the image it had"; return 1; }
+  failed_pins_assert "$rebuilt" || return 1
+  [ "$(find "$CONFIG_PATH/.box/snapshots" -mindepth 2 -maxdepth 2 -name prowlarr | wc -l)" -le $((copies + 1)) ] ||
+    { echo "the failed update left more than one copy of Prowlarr's config"; return 1; }
+  "$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/pin-status.txt" 2>&1 || true
+  cat "$WORK/pin-status.txt"
+  says "$WORK/pin-status.txt" "prowlarr (update failed)" ||
+    { echo "box status does not list Prowlarr as held"; return 1; }
+
+  log "box update --timer: the next run leaves Prowlarr alone"
+  uid=$($K -n "$NS" get pod prowlarr-0 -o jsonpath='{.metadata.uid}') || return 1
+  copies=$(find "$CONFIG_PATH/.box/snapshots" -mindepth 2 -maxdepth 2 -name prowlarr | wc -l)
+  jellyfin_playback_due || return 1
+  "$WORK/box" update --timer "${flags[@]}" >"$WORK/pin-held.txt" 2>&1 ||
+    { cat "$WORK/pin-held.txt"; return 1; }
+  cat "$WORK/pin-held.txt"
+  says "$WORK/pin-held.txt" "the update to ${tag} failed. The timer will try again when that tag is rebuilt" ||
+    { echo "the timer did not say that it leaves Prowlarr alone"; return 1; }
+  [ "$($K -n "$NS" get pod prowlarr-0 -o jsonpath='{.metadata.uid}')" = "$uid" ] ||
+    { echo "the timer restarted Prowlarr again"; return 1; }
+  [ "$(find "$CONFIG_PATH/.box/snapshots" -mindepth 2 -maxdepth 2 -name prowlarr | wc -l)" = "$copies" ] ||
+    { echo "the timer copied Prowlarr's config again"; return 1; }
+  failed_pins_assert "$rebuilt" || return 1
+
+  log "box update: a person's run tries again, and Prowlarr gets the rebuilt image"
+  $K delete validatingadmissionpolicybinding,validatingadmissionpolicy s5n-e2e-refuse >/dev/null || return 1
+  policy_answers allowed "${repo}:${tag}@${rebuilt}" || return 1
+  "$WORK/box" update --yes "${flags[@]}" >"$WORK/pin-retried.txt" 2>&1 ||
+    { cat "$WORK/pin-retried.txt"; return 1; }
+  cat "$WORK/pin-retried.txt"
+  wait_image_ready prowlarr-0 "${repo}:${tag}@${rebuilt}" ||
+    { echo "prowlarr-0 is not ready on the rebuilt image"; return 1; }
+  failed_pins_assert ""
 }
 
 # shellcheck disable=SC2034 # read by another file of the run (hack/e2e-box.sh sources them all)
@@ -638,7 +785,7 @@ PY
     fail=1; return 0
   fi
   read -r sonarr_repo sonarr_tag sonarr_digest <<<"$sonarr_pin"
-  read -r prowlarr_repo _ prowlarr_digest <<<"$prowlarr_pin"
+  read -r prowlarr_repo prowlarr_tag prowlarr_digest <<<"$prowlarr_pin"
 
   # Release B's sonarr image: a shell that rewrites config.xml and exits, so the
   # kubelet restarts it until box calls it a crashloop. Pinned busybox, loaded into
@@ -941,6 +1088,9 @@ PY
   holds_assert "$CONFIG_PATH" sonarr gone "" "" || fail=1
   [ "$fail" = 0 ] || { echo "update checks failed before release D; stopping after box rollback"; return 0; }
 
+  # ---- a pinned app's update that Kubernetes refuses -----------------------
+  failed_pin "$prowlarr_repo" "$prowlarr_digest" "$prowlarr_tag" || { fail=1; return 0; }
+
   # ---- box apply keeps the installed release -------------------------------
   # apply is not the command that moves a release: naming D is refused before the
   # chart is loaded, and nothing is written.
@@ -968,23 +1118,8 @@ PY
   # pinned tag with its digest, and a digest the app does not run is a move like any
   # other, copied first.
   log "box apply: sonarr's pin moves to ${APPLIED_TAG}, so apply takes a copy first"
-  mkdir -p "$WORK/applied"
-  cat >"$WORK/applied/Dockerfile" <<EOF
-FROM ${sonarr_repo}@${sonarr_digest}
-LABEL s5n.io/e2e="applied"
-EOF
-  docker pull -q "${sonarr_repo}@${sonarr_digest}" >/dev/null
-  docker build -q -t "${sonarr_repo}:${APPLIED_TAG}" "$WORK/applied" >/dev/null
-  $KIND load docker-image --name "$CLUSTER" "${sonarr_repo}:${APPLIED_TAG}" >/dev/null
-  # awk reads every line: an early exit closes the pipe and kills the read with SIGPIPE.
-  applied_digest=$(docker exec "${CLUSTER}-control-plane" ctr --namespace k8s.io images ls |
-    awk -v ref="${sonarr_repo}:${APPLIED_TAG}" '$1 == ref {print $3}')
-  [ -n "$applied_digest" ] ||
-    { echo "the node does not say which digest ${APPLIED_TAG} names"; fail=1; return 0; }
-  # A loaded image is known by its tag only, and the kubelet asks for tag@digest:
-  # name the digest too, as a pull by digest would, or every pull goes to the registry.
-  docker exec "${CLUSTER}-control-plane" ctr --namespace k8s.io images tag --force \
-    "${sonarr_repo}:${APPLIED_TAG}" "${sonarr_repo}@${applied_digest}" >/dev/null
+  local applied_digest=""
+  rebuild_image applied_digest "$sonarr_repo" "$sonarr_digest" "$APPLIED_TAG" || { fail=1; return 0; }
   python3 - "$WORK/values.yaml" "$APPLIED_TAG" "$applied_digest" <<'PY' || { fail=1; return 0; }
 import re, sys
 path, tag, digest = sys.argv[1:4]

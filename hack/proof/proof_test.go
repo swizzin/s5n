@@ -57,7 +57,7 @@ func TestTheMapCannotClaimWhatNothingProves(t *testing.T) {
 		{"a flag box doesn't have", add(row{Do: "x", Run: []string{"pin --forever"}, Gap: "x"}), "`box pin --forever` is on no help screen"},
 		{"a step that's gone", add(row{Do: "x", Run: []string{"update"}, E2E: map[string]string{"update": "no such step"}}), `logs no step with "no such step"`},
 		{"a Go test that's gone", add(row{Do: "x", Run: []string{"pin"}, Unit: []string{"cmd/box TestNoSuchThing"}}), `no Go test "cmd/box TestNoSuchThing"`},
-		{"a command the scenario never runs", add(row{Do: "x", Run: []string{"pin"}, E2E: map[string]string{"update": "box shell: mkbrr"}}), "never runs `box pin`"},
+		{"a command the scenario never runs", add(row{Do: "x", Run: []string{"unpin"}, E2E: map[string]string{"update": "box shell: mkbrr"}}), "never runs `box unpin`"},
 		{"a flag the scenario never passes", add(row{Do: "x", Run: []string{"update --retry"}, E2E: map[string]string{"update": "box shell: mkbrr"}}), "with --retry"},
 		{"a row with no proof and no gap", add(row{Do: "x", Run: []string{"pin"}}), "say what is missing in `gap`"},
 		{"a scenario off the map", func(m *proofMap) { delete(m.Scenarios, "jellyfin") }, "hack/e2e/scenarios/jellyfin.sh is under no name"},
