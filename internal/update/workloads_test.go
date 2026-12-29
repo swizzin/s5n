@@ -467,7 +467,7 @@ func TestReadinessSaysWhyAnAppIsNotReady(t *testing.T) {
 			name: "running but not ready",
 			sets: []*appsv1.StatefulSet{statefulSet("sonarr", "sonarr", 1, 1, 1, 1)},
 			pods: []*corev1.Pod{readyPod("sonarr-0", "sonarr", false, 0)},
-			want: AppHealth{Ready: false, Reason: "not ready"},
+			want: AppHealth{Ready: false},
 		},
 		{
 			name: "restarting",
@@ -484,13 +484,13 @@ func TestReadinessSaysWhyAnAppIsNotReady(t *testing.T) {
 		{
 			name: "no pod yet",
 			sets: []*appsv1.StatefulSet{statefulSet("sonarr", "sonarr", 1, 1, 0, 1)},
-			want: AppHealth{Ready: false, Reason: "not ready"},
+			want: AppHealth{Ready: false},
 		},
 		{
 			name: "a rollout that has not finished is not up",
 			sets: []*appsv1.StatefulSet{statefulSet("sonarr", "sonarr", 2, 1, 1, 0)},
 			pods: []*corev1.Pod{readyPod("sonarr-0", "sonarr", true, 0)},
-			want: AppHealth{Ready: false, Reason: "not ready"},
+			want: AppHealth{Ready: false},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

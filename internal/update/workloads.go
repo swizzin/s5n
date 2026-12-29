@@ -431,8 +431,6 @@ func (w *Workloads) Readiness(ctx context.Context, booted time.Time) (map[string
 			h.Reason = fmt.Sprintf("restarting, %s", plural(int(restarts[app]), "restart", "restarts"))
 		case rebooted[app]:
 			h.Reason = "starting"
-		default:
-			h.Reason = "not ready"
 		}
 		out[app] = h
 	}
