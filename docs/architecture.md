@@ -458,7 +458,7 @@ Dockerfile               the image the wiring Job and the init containers run
     read back after the migration. A `calls` edge in no group fails the groups' own test.
   - platform scenarios (`hack/e2e-box.sh`): the same install through `box bootstrap` instead
     of Helm, on kind — fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade,
-    migrate, migrate-keep and migrate-home.
+    migrate, migrate-keep, migrate-home, migrate-swizzin and plain-helm (the Helm guide by hand).
   - a real box on k0s (`hack/e2e-k0s.sh`), amd64 and arm64: the pinned k0s installed with
     its checksum, the platform and three apps, the host guard's table and boot unit, a k0s
     hop with every app container left running, a hop whose bytes verify and never start

@@ -27,7 +27,7 @@ cell_one() {
   local client_paths=${E2E_CELL_CLIENT_PATHS:-}
   local src="$WORK/hostfs/legacy" puid pgid snapshot a source_apps data_args
   local host path base addr anchor code location want_running running image prefix
-  local route_host route_facts candidate signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
+  local route_host route_facts candidate signed_in page escape jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
 
   [ -n "$app" ] || { echo "cell: E2E_CELL_APP names no app"; fail=1; return 0; }
   case "$exposure" in
@@ -372,13 +372,115 @@ PY
     esac
     [ "$code" != 000 ] ||
       { echo "${prefix} did not answer at all"; fail=1; }
+    # An escaped separator right after the path would skip the login and miss this route,
+    # and Bazarr's page then prints its API key (bazarr/app/ui.py at v1.6.3, catch_all).
+    for escape in %3F %23 %3B; do
+      code=$(curl -sS --path-as-is -o /dev/null -w '%{http_code} %{redirect_url}' \
+        --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+        "https://${host}${path%/}${prefix}${escape}" 2>"$WORK/cell.err" || true)
+      echo "  ${prefix}${escape} with no session: ${code%%\?*}"
+      case "$code" in
+        "403 "* | "302 https://${DOMAIN}/auth/"*) ;;
+        *) echo "${prefix}${escape} answered ${code} with no session, want a refusal or the login"; fail=1 ;;
+      esac
+    done
   done
+  assert_app_api_key "$app" "$host" "${path%/}" "$addr" || fail=1
 
   # The app's own state, read the way its source seeded it: what the migration promised
   # is that this app, on the chart's image, serves what its old install had.
   log "the app's own read-back: ${app}"
   cell_hook "$app" check ||
     { echo "${app} did not read back what its source seeded"; fail=1; }
+}
+
+# app_api_key <app>: the key the running app checks, from the Secret or its own config.
+app_api_key() {
+  case "$1" in
+    tautulli | bazarr | sabnzbd)
+      $K -n "$NS" get secret s5n-keys -o jsonpath="{.data.${1}-apikey}" | base64 -d ;;
+    jackett)
+      python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8-sig"))["APIKey"])' \
+        <(docker exec "${CLUSTER}-control-plane" cat "$CONFIG_PATH/jackett/Jackett/ServerConfig.json") ;;
+    nzbhydra2)
+      cat "$WORK/source/nzbhydra2.key" ;;
+    syncthing)
+      docker exec "${CLUSTER}-control-plane" cat "$CONFIG_PATH/syncthing/config.xml" |
+        sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' | head -1 ;;
+  esac
+}
+
+# assert_app_api_key <app> <host> <base> <address>: through the Gateway with no session,
+# every open path of the app's API gives its data to the right key, and not to a wrong key
+# or none.
+assert_app_api_key() {
+  local app=$1 host=$2 base=$3 addr=$4 key path sent bad=0
+  case "$app" in tautulli | bazarr | sabnzbd | jackett | nzbhydra2 | syncthing) ;; *) return 0 ;; esac
+  # The pages beside the open paths check nothing themselves: a key, a cookie or a support
+  # bundle is on some of them, so only the box's login guards them.
+  local closed
+  case "$app" in
+    tautulli) closed="/home /settings /apix /api/../settings" ;;
+    bazarr) closed="/ /apix /settings/general /api/../ /api/%2e%2e/" ;;
+    sabnzbd) closed="/ /config/general/ /apix /api/../config/general/" ;;
+    jackett) closed="/UI/Login /UI/Dashboard /apix /api/../UI/Login /dl/%2e%2e/UI/Login" ;;
+    nzbhydra2) closed="/ /internalapi/config /getnzb/user/1 /gettorrent/user/1 /api/../internalapi/config" ;;
+    syncthing) closed="/ /meta.js /restx /rest/../ /rest/debug /rest/debug/support /rest//debug/support /rest/%64ebug/support" ;;
+  esac
+  for path in $closed; do
+    sent=$(curl -sS --path-as-is --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' \
+      -H 'Accept: text/html' --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+      "https://${host}${base}${path}" 2>"$WORK/cell.err" || true)
+    echo "  ${path} with no session: ${sent%%\?*}"
+    case "$sent" in
+      "302 https://${DOMAIN}/auth/"*) ;;
+      *) echo "${app}'s ${path} is not behind the login (${sent})"; bad=1 ;;
+    esac
+  done
+  key=$(app_api_key "$app") || true
+  [ -n "$key" ] || { echo "found no API key for ${app}"; return 1; }
+  case "$app" in
+    tautulli) app_api_path '/api/v2?cmd=get_settings' '"result": "success"' apikey ;;
+    bazarr) app_api_path /api/system/status bazarr_version X-API-KEY: ;;
+    sabnzbd) app_api_path '/api?mode=queue&output=json' '"queue"' apikey ;;
+    jackett)
+      app_api_path '/api/v2.0/indexers/all/results/torznab/api?t=caps' '<caps' apikey || bad=1
+      # A download needs a link only a search makes. The key is checked before the link:
+      # DownloadController.cs at v0.25.295. No test sets this indexer up, and Jackett says so.
+      app_api_path '/dl/thepiratebay/?path=none&file=none' 'This indexer is not configured' jackett_apikey ;;
+    nzbhydra2)
+      app_api_path '/api?t=caps' '<caps' apikey || bad=1
+      app_api_path '/torznab/api?t=caps' '<caps' apikey || bad=1
+      app_api_path /getnzb/api/1 'Invalid or outdated search result ID' apikey || bad=1
+      app_api_path /externalapi/v1/ping serverTime apikey ;;
+    syncthing) app_api_path /rest/system/version longVersion X-API-Key: ;;
+  esac || bad=1
+  return "$bad"
+}
+
+# app_api_path <path> <mark> <parameter|header:>: one open path with no key, a wrong key and
+# the right one. The mark is text only the right key gets, whatever the status. It reads app,
+# host, base, addr and key from assert_app_api_key.
+app_api_path() {
+  local path=$1 mark=$2 name=$3 try sent code open bad=0 body="$WORK/app-api-body"
+  for try in none wrong right; do
+    case "$try" in none) sent="" ;; wrong) sent=not-the-key ;; right) sent=$key ;; esac
+    local args=(-sS --max-time 30 -o "$body" -w '%{http_code}' --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem")
+    case "$name" in
+      *:) [ -z "$sent" ] || args+=(-H "${name} ${sent}") ;;
+      *) [ -z "$sent" ] || args+=(--get --data-urlencode "${name}=${sent}") ;;
+    esac
+    : >"$body"
+    code=$(curl "${args[@]}" "https://${host}${base}${path}" 2>"$WORK/cell.err" || true)
+    open=no
+    if grep -qF -- "$mark" "$body"; then open=yes; fi
+    echo "  ${app} ${path%%\?*}, ${try} key: ${code}"
+    case "$try:$open" in
+      right:no) echo "${app}'s ${path%%\?*} refused its own key (${code})"; bad=1 ;;
+      none:yes | wrong:yes) echo "${app}'s ${path%%\?*} answered a request with ${try} key (${code})"; bad=1 ;;
+    esac
+  done
+  return "$bad"
 }
 
 # shard_cells: the cells this run proves, one tab-separated line each: the app, the apps

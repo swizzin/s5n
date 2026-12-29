@@ -556,6 +556,54 @@ func TestTheChartsClientAPIPaths(t *testing.T) {
 	}
 }
 
+func TestEveryPortalAppIsOpenOrClosed(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	open := map[string]string{
+		"sonarr": "", "radarr": "", "lidarr": "", "prowlarr": "",
+		"tautulli":  "/api",
+		"bazarr":    "/api",
+		"sabnzbd":   "/api",
+		"jackett":   "/api,/dl",
+		"nzbhydra2": "/api,/torznab/api,/getnzb/api,/gettorrent/api,/externalapi",
+		"syncthing": "/rest",
+	}
+	closed := map[string]string{
+		"nzbget":       "its password is empty",
+		"flood":        "auth=none",
+		"netronome":    "its own login is off",
+		"pbh":          "requireLogin=false",
+		"maintainerr":  "its API checks no key",
+		"deluge":       "it skips its login for the Gateway",
+		"qbittorrent":  "it skips its login for the Gateway",
+		"transmission": "it has no API key",
+		"rtorrent":     "it has no API key",
+		"filebrowser":  "noauth without auth.oidc.gatewayIP",
+	}
+	elsewhere := map[string]bool{"qui": true, "autobrr": true, "navidrome": true, "calibre-web": true, "jfa-go": true}
+	for _, app := range cat.Apps() {
+		if app.Login != LoginPortal {
+			continue
+		}
+		got := strings.Join(app.ClientPaths, ",")
+		want, isOpen := open[app.Name]
+		why, isClosed := closed[app.Name]
+		switch {
+		case isOpen && got != want:
+			t.Errorf("apps.%s clientPaths = %q, want %q", app.Name, got, want)
+		case isClosed && got != "":
+			t.Errorf("apps.%s clientPaths = %q, want none: %s", app.Name, got, why)
+		case app.Name == "syncthing" && strings.Join(app.PortalPaths, ",") != "/rest/debug":
+			t.Errorf("apps.syncthing portalPaths = %v, want /rest/debug: it checks no key", app.PortalPaths)
+		case !isOpen && !isClosed && !elsewhere[app.Name]:
+			t.Errorf("apps.%s is on neither list: does it check an API key on every request?", app.Name)
+		}
+	}
+}
+
 // Every refusal names the entry that is wrong: a manifest is untrusted input to a
 // root process, and "the catalog is broken" would leave the contributor guessing.
 func TestHostileManifestIsNamed(t *testing.T) {

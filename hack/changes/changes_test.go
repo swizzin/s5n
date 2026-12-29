@@ -2304,3 +2304,58 @@ func TestOldBoxSelectionUnknown(t *testing.T) {
 		}
 	})
 }
+
+func TestAnOpenPathSelectsThePlainHelmScenario(t *testing.T) {
+	const catalogPath, valuesPath = "charts/s5n/catalog.yaml", "charts/s5n/values.yaml"
+	opened := strings.Replace(testCatalog, "description: usenet\n", "description: usenet\n    clientPaths: [/api]\n", 1)
+	values := func(app, value string) string { return "apps:\n  " + app + ":\n    enabled: " + value + "\n" }
+	for _, tc := range []struct {
+		name           string
+		base, head     string
+		before, after  string
+		path           string
+		apps, scenario string
+	}{
+		{"the guide", testCatalog, testCatalog, "", "", helmGuide, "", "plain-helm"},
+		{"the scenario", testCatalog, testCatalog, "", "", plainHelmScript, "", "plain-helm"},
+		{"another guide", testCatalog, testCatalog, "", "", "site/src/content/docs/guides/other.mdx", "", ""},
+		{"a path opened", testCatalog, opened, "", "", catalogPath, "sabnzbd", "plain-helm"},
+		{"a path closed", opened, testCatalog, "", "", catalogPath, "sabnzbd", "plain-helm"},
+		{"an open app's values", opened, opened, values("sabnzbd", "false"), values("sabnzbd", "true"), valuesPath, "sabnzbd", "plain-helm"},
+		{"a closed app's values", opened, opened, values("sonarr", "false"), values("sonarr", "true"), valuesPath, "sonarr", ""},
+		{"an open app's schema", opened, opened, "", "", schemaFile, "sabnzbd", "plain-helm"},
+		{"an open app's cell", opened, opened, "", "", "hack/e2e/apps/sabnzbd.sh", "sabnzbd", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := fakeFiles(map[string]string{
+				"base:" + catalogPath: tc.base, "head:" + catalogPath: tc.head,
+				"base:" + valuesPath: tc.before, "head:" + valuesPath: tc.after,
+				"base:" + schemaFile: `{"properties":{"apps":{"properties":{"sabnzbd":{"type":"object"}}}}}`,
+				"head:" + schemaFile: `{"properties":{"apps":{"properties":{"sabnzbd":{"type":"string"}}}}}`,
+			}).decide([]change{{status: 'M', path: tc.path}}, "base", "head")
+			if v.All {
+				t.Fatalf("everything runs: %s", v.Reason)
+			}
+			if got := strings.Join(v.Apps, " "); got != tc.apps {
+				t.Errorf("selected apps %q, want %q", got, tc.apps)
+			}
+			if got := strings.Join(v.Scenarios, " "); got != tc.scenario {
+				t.Errorf("selected scenarios %q, want %q", got, tc.scenario)
+			}
+			if want := tc.apps != "" || tc.scenario != ""; v.Run != want {
+				t.Errorf("Run=%t, want %t (%s)", v.Run, want, v.Reason)
+			}
+		})
+	}
+}
+
+func TestADocThatBecomesCodeStillRunsEverything(t *testing.T) {
+	for _, old := range []string{"docs/guide.md", helmGuide} {
+		v := fakeFiles(map[string]string{
+			"base:charts/s5n/catalog.yaml": testCatalog, "head:charts/s5n/catalog.yaml": testCatalog,
+		}).decide([]change{{status: 'R', old: old, path: "hack/e2e/apps/sabnzbd.sh"}}, "base", "head")
+		if !v.All {
+			t.Errorf("%s renamed to a cell's file = %+v, want everything", old, v)
+		}
+	}
+}

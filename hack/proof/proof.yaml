@@ -9,6 +9,7 @@ scenarios:
   migrate-keep: {script: hack/e2e/scenarios/migrate-keep.sh, real: cluster in CI}
   migrate-home: {script: hack/e2e/scenarios/migrate-home.sh, real: cluster in CI}
   migrate-swizzin: {script: hack/e2e/scenarios/migrate-swizzin.sh, real: made-up fixture}
+  plain-helm: {script: hack/e2e/scenarios/plain-helm.sh, real: cluster in CI}
   cell: {script: hack/e2e/scenarios/cell.sh, ci: hack/e2e-box.sh shard, real: cluster in CI}
   group: {script: hack/e2e/scenarios/group.sh, ci: hack/e2e-box.sh group, real: cluster in CI}
   kind: {script: hack/e2e-kind.sh, ci: hack/e2e-kind.sh, real: cluster in CI}
@@ -54,7 +55,9 @@ rows:
     gap: a real claim token
   - do: use s5n without box, with Helm
     page: https://s5n.swizzin.ltd/guides/helm/
-    e2e: {kind: "installing s5n (the wiring Job runs as the post-install hook)"}
+    e2e:
+      kind: "installing s5n (the wiring Job runs as the post-install hook)"
+      plain-helm: "every path in the guide's table, and the addresses beside it"
 
   # Changing it
   - do: change your answers later

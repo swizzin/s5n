@@ -227,3 +227,31 @@ func TestAPIKeyReportsTheStoredKeyWithoutPrintingIt(t *testing.T) {
 		t.Errorf("APIKey = %q, want the stored value as the file holds it", key)
 	}
 }
+
+func TestABlankAPIKeyIsLeftToTheApp(t *testing.T) {
+	hidden, err := Hide("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = `    apiKey: "{OBF}jno6/ulYBgtDfo1UTtw/fQ=="`
+	settings := Settings{Port: 5076, URLBase: "/nzbhydra2"}
+	for _, blank := range []string{`    apiKey: ""`, `    apiKey: ''`, `    apiKey: " "`, `    apiKey:`, `    apiKey: "` + hidden + `"`} {
+		out, _, err := Ensure([]byte(strings.Replace(source, key, blank, 1)), settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(out), "\n    apiKey: null\n") {
+			t.Errorf("%s is still in the file:\n%s", blank, out)
+		}
+		if _, changes, err := Ensure(out, settings); err != nil || len(changes) != 0 {
+			t.Errorf("%s: a second pass changed %v (%v)", blank, changes, err)
+		}
+	}
+	out, _, err := Ensure([]byte(source), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), key) {
+		t.Errorf("the app's own key is gone:\n%s", out)
+	}
+}

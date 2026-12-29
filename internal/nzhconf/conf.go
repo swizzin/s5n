@@ -6,7 +6,8 @@
 //
 // The chart owns how the app is reached and who may reach it: the port, the URL
 // prefix, the login type and the update check. The API key, the indexers and the
-// users are the operator's and are never written here.
+// users are the operator's and are never written here, except a blank key: anyone
+// could then use the API, so the app is left to make a new one.
 package nzhconf
 
 import (
@@ -17,6 +18,11 @@ import (
 
 // mainBlock is the top-level mapping the app's settings live under.
 const mainBlock = "main"
+
+const (
+	apiKey = "apiKey"
+	noKey  = "null"
+)
 
 // Config is the app's settings file, in the data folder its image starts with
 // (--datafolder /config, apps/nzbhydra2/entrypoint.sh:22-23 at 9.4.0).
@@ -85,10 +91,25 @@ func Ensure(existing []byte, s Settings) ([]byte, []Change, error) {
 			changes = append(changes, Change{Key: w.block + "." + w.key, What: w.what})
 		}
 	}
+	if key, ok := scalarOf(doc.render(), mainBlock, apiKey); ok && blank(key) {
+		// NZBHydra2 makes a key only for null, and an empty one matches an empty key:
+		// https://github.com/theotherp/nzbhydra2/blob/v9.6.0/core/src/main/java/org/nzbhydra/config/BaseConfigHandler.java#L61
+		lines, _, err := setKey(doc.lines, setting{mainBlock, apiKey, noKey, noKey, "API key"})
+		if err != nil {
+			return nil, nil, err
+		}
+		doc.lines = lines
+		changes = append(changes, Change{Key: mainBlock + "." + apiKey, What: "API key"})
+	}
 	if len(changes) == 0 {
 		return existing, nil, nil
 	}
 	return doc.render(), changes, nil
+}
+
+func blank(key string) bool {
+	value, _, err := Reveal(key)
+	return err == nil && strings.TrimSpace(value) == ""
 }
 
 // Port is the port the file's main block holds, for a rewriter or a diagnostic to
@@ -115,8 +136,8 @@ func Host(raw []byte) string {
 // obfuscates it on save (SensitiveDataObfuscator at v9.4.0), so this is not the
 // value an Arr sends.
 func APIKey(raw []byte) (string, bool) {
-	value, ok := scalarOf(raw, mainBlock, "apiKey")
-	if !ok || value == "" || value == "null" || value == "~" {
+	value, ok := scalarOf(raw, mainBlock, apiKey)
+	if !ok || value == "" || value == noKey || value == "~" {
 		return "", false
 	}
 	return value, true

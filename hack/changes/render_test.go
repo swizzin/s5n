@@ -110,8 +110,8 @@ func TestATemplateChangeFromGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.All || v.Platform || !v.Cells || strings.Join(v.Apps, " ") != "navidrome" {
-		t.Errorf("verdict = %+v, want navidrome alone", v)
+	if v.All || !v.Cells || strings.Join(v.Apps, " ") != "navidrome" || strings.Join(v.Scenarios, " ") != "plain-helm" {
+		t.Errorf("verdict = %+v, want navidrome and the plain Helm scenario alone", v)
 	}
 	gitIn(t, dir, "mv", workloadsFile, chartDir+"/templates/pods.yaml")
 	commitAll(t, dir, "renamed")

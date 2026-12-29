@@ -25,3 +25,13 @@ one user, so keep that login strong.
 - **Add a folder,** and choose where it goes under `/data`. A folder box did not create is
   yours to place.
 - **Its page**, if you want to change how it syncs.
+
+## API access
+
+Other apps and scripts can use Syncthing's API from outside your server without signing in to
+box. The address is `https://<domain>/syncthing/rest`. Copy the API key from Actions → Settings and send
+it in the `X-API-Key` header.
+
+Anyone with the key can change Syncthing's settings, including a command it can run to keep
+old versions of a file. Treat the key like a password. To close the API, set
+`apps.syncthing.route: false`. This also removes Syncthing's page.

@@ -35,3 +35,13 @@ Root adds `bazarr-4k` to the grant with `sudo box allow bazarr --instance 4k`. Y
 on with `apps.bazarr.run: [bazarr, bazarr-4k]` in `~/.config/box/values.yaml`, or with
 `box install bazarr --instance 4k`, as for [Sonarr](/apps/sonarr/#a-4k-instance). Run
 `box apply` after editing the file.
+
+## API access
+
+Other apps and scripts can use Bazarr's API from outside your server without signing in to
+box. The address is `https://<domain>/bazarr/api`. Copy the API key from Settings → General and send
+it in the `X-API-KEY` header.
+
+Anyone with the key can change Bazarr's settings, including the command it runs after a
+download. Treat the key like a password. To close the API, set
+`apps.bazarr.route: false`. This also removes Bazarr's page.

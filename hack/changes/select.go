@@ -100,15 +100,25 @@ func isMigrateSwizzinPath(path string) bool {
 	return false
 }
 
+const (
+	helmGuide       = "site/src/content/docs/guides/helm.mdx"
+	plainHelmScript = "hack/e2e/scenarios/plain-helm.sh"
+)
+
+var plainHelmScenarios = []string{"plain-helm"}
+
 // scenarioList is the e2e-box scenarios a scoped run proves, in the order the workflow
 // lists them.
-func scenarioList(api, swizzin bool) []string {
+func scenarioList(api, swizzin, plainHelm bool) []string {
 	var out []string
 	if api {
 		out = append(out, apiScenarios...)
 	}
 	if swizzin {
 		out = append(out, migrateSwizzinScenarios...)
+	}
+	if plainHelm {
+		out = append(out, plainHelmScenarios...)
 	}
 	return out
 }
@@ -204,6 +214,36 @@ const (
 	platformFile = releasefiles.Platform
 )
 
+const (
+	catalogFile = "charts/s5n/catalog.yaml"
+	valuesFile  = "charts/s5n/values.yaml"
+	schemaFile  = "charts/s5n/values.schema.json"
+)
+
+func (s selector) openPathApps(revs ...string) map[string]bool {
+	open := map[string]bool{}
+	for _, rev := range revs {
+		data, err := s.read(rev, catalogFile)
+		if err != nil {
+			continue
+		}
+		var doc struct {
+			Apps map[string]struct {
+				ClientPaths []string `yaml:"clientPaths"`
+			} `yaml:"apps"`
+		}
+		if yaml.Unmarshal(data, &doc) != nil {
+			continue
+		}
+		for app, entry := range doc.Apps {
+			if len(entry.ClientPaths) > 0 {
+				open[app] = true
+			}
+		}
+	}
+	return open
+}
+
 // chartFile is one file the chart keeps its per-app facts in. Its diff is read as a
 // parsed document, not by line: a Renovate digest bump under one app's key selects that
 // app, while a comment beside it, a reordering or a re-indent selects nothing.
@@ -217,9 +257,9 @@ type chartFile struct {
 }
 
 var chartFiles = []chartFile{
-	{path: "charts/s5n/catalog.yaml", entry: "apps.%s", split: entriesAt("apps")},
-	{path: "charts/s5n/values.yaml", entry: "apps.%s", split: entriesAt("apps")},
-	{path: "charts/s5n/values.schema.json", entry: "properties.apps.properties.%s", split: entriesAt("properties", "apps", "properties")},
+	{path: catalogFile, entry: "apps.%s", split: entriesAt("apps")},
+	{path: valuesFile, entry: "apps.%s", split: entriesAt("apps")},
+	{path: schemaFile, entry: "properties.apps.properties.%s", split: entriesAt("properties", "apps", "properties")},
 	// variants.yaml is nothing but the per-app entries, so anything in it is an app's.
 	{path: variantsFile, split: entireDoc},
 }
@@ -256,7 +296,7 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	selector := false
 	oldBox := changedOldBox(changed)
 	for _, c := range changed {
-		if isDoc(c.path) && (c.old == "" || isDoc(c.old)) {
+		if isDoc(c.path) && (c.old == "" || isDoc(c.old)) && c.path != helmGuide && c.old != helmGuide {
 			rows = append(rows, c.path+" -> documentation")
 			continue
 		}
@@ -314,6 +354,8 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	api := false
 	swizzin := false
 	kind := false
+	plainHelm := false
+	open := s.openPathApps(base, head)
 	for _, c := range rest {
 		// Both sides of a rename: a file that left a shared package changes it, so the
 		// path it came from is a change the head no longer shows.
@@ -338,8 +380,24 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 				swizzin = true
 				continue
 			}
+			docs := isDoc(c.path) && (c.old == "" || isDoc(c.old))
+			if path == plainHelmScript || docs && path == helmGuide {
+				rows = append(rows, path+" -> the Helm guide: "+strings.Join(plainHelmScenarios, " "))
+				plainHelm = true
+				continue
+			}
+			if docs {
+				rows = append(rows, path+" -> documentation")
+				continue
+			}
 			apps, lines, isAll := s.pathApps(change{status: c.status, path: path}, base, head, names)
 			rows = append(rows, lines...)
+			for _, app := range apps {
+				if open[app] && !plainHelm && (path == workloadsFile || path == catalogFile || path == valuesFile || path == schemaFile) {
+					rows = append(rows, app+" has a path open without the login -> "+strings.Join(plainHelmScenarios, " "))
+					plainHelm = true
+				}
+			}
 			if isAll {
 				all = true
 			}
@@ -355,7 +413,7 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 		v.OldBox = oldBox
 		return v
 	}
-	scenarios := scenarioList(api, swizzin)
+	scenarios := scenarioList(api, swizzin, plainHelm)
 	if len(want) == 0 && len(scenarios) == 0 {
 		if pins {
 			v := platformOnly(rows)

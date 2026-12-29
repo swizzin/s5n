@@ -31,3 +31,12 @@ NZBHydra2 one. It has no login of its own: box's login is in front of its page.
   API address inside the box, and the key it minted is what a caller needs.
   Nothing here copies NZBHydra2's indexers into an Arr, and Prowlarr does not
   either: the lists stay separate, so pick one tool to be the list the Arrs read.
+
+## API access
+
+Other apps and scripts can use NZBHydra2's API from outside your server without signing in to
+box. The address is `https://<domain>/nzbhydra2/api`. Copy the API key from Config → Main and send it
+as the `apikey` parameter.
+
+Anyone with the key can use the API, so treat it like a password. To close the API, set
+`apps.nzbhydra2.route: false`. This also removes NZBHydra2's page.

@@ -3159,7 +3159,7 @@ install_metallb() {
   # there, so the block is chosen by this checkout's id: 32 blocks of 8 from the top,
   # which docker's IPAM never reaches.
   kind_subnet=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -v ':' | head -1)
-  pool=$(python3 - "$kind_subnet" "${E2E_ID}:preinstalled" <<'PY'
+  pool=$(python3 - "$kind_subnet" "${E2E_ID}:${SCENARIO}" <<'PY'
 import hashlib, ipaddress, sys
 hosts = list(ipaddress.ip_network(sys.argv[1], strict=False).hosts())
 block = int(hashlib.sha256(sys.argv[2].encode()).hexdigest()[:8], 16) % 32
