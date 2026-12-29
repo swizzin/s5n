@@ -296,6 +296,11 @@ func TestMovingApps(t *testing.T) {
 			}},
 		},
 		{
+			name: "a digest pin on the image the release ships holds nothing",
+			from: old, to: next,
+			values: on(map[string]any{"variant": "default", "digest": digestNew}),
+		},
+		{
 			name: "a digest pin holds it",
 			from: old, to: next,
 			values: on(map[string]any{"variant": "default", "digest": digestOld}),
