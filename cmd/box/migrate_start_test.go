@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -76,9 +77,11 @@ func (r *startRun) broken() []update.Broken {
 
 func (r *startRun) steps(t *testing.T, out *bytes.Buffer) startWithout {
 	cat := chartCatalog(t)
+	late := &lateFailure{Reporter: &say.Plain{W: out}}
 	return startWithout{
-		out: &say.Plain{W: out},
-		log: func(context.Context, string) []string { return nil },
+		out:  &say.Plain{W: out},
+		late: late,
+		log:  func(context.Context, string) []string { return nil },
 		keep: func(off ...snapshot.Off) error {
 			r.kept = append(r.kept, off...)
 			return nil
@@ -95,9 +98,12 @@ func (r *startRun) steps(t *testing.T, out *bytes.Buffer) startWithout {
 			if unmet := cat.Unmet(apps); len(unmet) > 0 {
 				return release.Result{}, errors.New(strings.Join(unmet, "\n"))
 			}
+			step := late.Start(say.Op{Name: "s5n 0.10.0"})
 			if len(r.broken()) > 0 || r.installs <= r.slow {
+				step.Failed(errNotReady)
 				return release.Result{}, errNotReady
 			}
+			step.Done("")
 			return release.Result{Applied: true}, r.then
 		},
 		started: func(context.Context) ([]update.Broken, bool, error) {
@@ -162,6 +168,9 @@ func TestAMigrationFinishesWithoutAnAppThatCannotStart(t *testing.T) {
 				if strings.Count(out.String(), want) < 2 {
 					t.Errorf("the screen does not say %q both when it happens and at the end:\n%s", want, out.String())
 				}
+			}
+			if got, want := strings.Count(out.String(), "✗ s5n"), strings.Count(fmt.Sprint(err), errNotReady.Error()); err != c.run.writeErr && got != want {
+				t.Errorf("the screen says the install failed %d times, want %d:\n%s", got, want, out.String())
 			}
 			if len(c.off) == 0 && strings.Contains(out.String(), "box install") {
 				t.Errorf("the screen names an app that is on:\n%s", out.String())
