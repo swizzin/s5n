@@ -424,12 +424,21 @@ EOF
   if grep -q '^dashboard:' "$WORK/values.yaml"; then
     echo "the published install's values file names the dashboard: the default would prove nothing"; fail=1; return 0
   fi
-  if "$WORK/box" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml" \
+  local update_code=0
+  timeout --kill-after=15 180 "$WORK/box" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
-    --kubeconfig "$WORK/kubeconfig" >"$WORK/update-upgrade.txt" 2>&1; then
-    cat "$WORK/update-upgrade.txt"
-  else
-    cat "$WORK/update-upgrade.txt"; fail=1; return 0
+    --kubeconfig "$WORK/kubeconfig" >"$WORK/update-upgrade.txt" 2>&1 || update_code=$?
+  cat "$WORK/update-upgrade.txt"
+  if [ "$update_code" != 0 ]; then
+    case "$update_code" in
+      124 | 137) echo "box update did not finish in 3 minutes" ;;
+      *) echo "box update exited ${update_code}" ;;
+    esac
+    cat "$(box_log update)" 2>/dev/null || true
+    $K get pods -A -o wide || true
+    $K get events -A --sort-by=.lastTimestamp | tail -60 || true
+    fail=1
+    return 0
   fi
   # The floor boundary: 0.8.32 is at the install floor, so no stone runs and no floor
   # line prints.
