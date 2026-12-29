@@ -32,6 +32,36 @@ type startWithout struct {
 	log func(context.Context, string) []string
 	// keep records why an app is off, for status and logs (#576).
 	keep func(...snapshot.Off) error
+	late *lateFailure
+}
+
+type lateFailure struct {
+	say.Reporter
+	failed func()
+}
+
+func (l *lateFailure) Start(op say.Op) say.Handle {
+	h := l.Reporter.Start(op)
+	if !strings.HasPrefix(op.Name, release.ReleaseName+" ") {
+		return h
+	}
+	return lateHandle{Handle: h, late: l}
+}
+
+type lateHandle struct {
+	say.Handle
+	late *lateFailure
+}
+
+func (h lateHandle) Failed(err error) { h.late.failed = func() { h.Handle.Failed(err) } }
+
+func (l *lateFailure) drop() { l.failed = nil }
+
+func (l *lateFailure) show() {
+	if l.failed != nil {
+		l.failed()
+	}
+	l.drop()
 }
 
 type offApp struct {
@@ -45,6 +75,7 @@ type offApp struct {
 func (s startWithout) run(ctx context.Context) (release.Result, error) {
 	var off []offApp
 	defer func() { s.report(off) }()
+	defer s.late.show()
 	again := true
 	var made []release.AppPassword
 	for {
@@ -66,6 +97,7 @@ func (s startWithout) run(ctx context.Context) (release.Result, error) {
 				return res, err
 			}
 			again = false
+			s.late.drop()
 			continue
 		}
 		logs := map[string][]string{}
@@ -89,6 +121,7 @@ func (s startWithout) run(ctx context.Context) (release.Result, error) {
 			s.out.Warn(fmt.Sprintf("box status won't list the apps that are off: %v", kerr))
 		}
 		off = append(off, more...)
+		s.late.drop()
 		s.report(more)
 	}
 }
@@ -287,8 +320,10 @@ func migrateStart(o *migrateApplyFlags, chart release.Chart, cat *catalog.Catalo
 	if err != nil {
 		return startWithout{}, err
 	}
+	late := &lateFailure{Reporter: out}
 	return startWithout{
 		out:      out,
+		late:     late,
 		versions: versions,
 		log:      func(ctx context.Context, name string) []string { return lastLines(ctx, w, name) },
 		keep: func(off ...snapshot.Off) error {
@@ -303,7 +338,7 @@ func migrateStart(o *migrateApplyFlags, chart release.Chart, cat *catalog.Catalo
 			return snapshot.AddOff(root, off...)
 		},
 		install: func(ctx context.Context) (release.Result, error) {
-			return migrateRelease(ctx, o, chart, kc, out)
+			return migrateRelease(ctx, o, chart, kc, late)
 		},
 		started: func(ctx context.Context) ([]update.Broken, bool, error) {
 			return update.Started(ctx, w.Instances, update.StartWait{Report: out})

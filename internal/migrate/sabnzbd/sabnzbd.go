@@ -125,8 +125,11 @@ func unfinished(in rewrite.Input, f *sabconf.File) []rewrite.Left {
 	where := path.Join(admin, queueName)
 	n, err := unfinishedJobs(in.Dir, admin)
 	if err != nil {
-		return []rewrite.Left{{File: where, Where: "queue", What: "its queue", Why: "box can't read it",
-			Detail: "box can't read SABnzbd's queue, so any unfinished downloads in it may not move. Let them finish before you move, or check its queue after"}}
+		detail := "box can't read SABnzbd's queue, so any unfinished downloads in it may not move. Check its queue on s5n"
+		if in.Rehearsal {
+			detail = "box can't read SABnzbd's queue, so any unfinished downloads in it may not move. Let them finish before you migrate, or check its queue on s5n after"
+		}
+		return []rewrite.Left{{File: where, Where: "queue", What: "its queue", Why: "box can't read it", Detail: detail}}
 	}
 	if n == 0 {
 		return nil
@@ -136,12 +139,18 @@ func unfinished(in rewrite.Input, f *sabconf.File) []rewrite.Left {
 		count, them, they = "1 unfinished download", "it", "it"
 	}
 	left := rewrite.Left{File: where, Where: "queue", What: count, Why: they + " won't be in its queue on s5n",
-		Detail: fmt.Sprintf("%s in SABnzbd's queue won't move. Let %s finish before you move, or add %s again after", count, them, them)}
+		Detail: fmt.Sprintf("%s in SABnzbd's queue won't move. Add %s again on s5n", count, them)}
+	if in.Rehearsal {
+		left.Detail = fmt.Sprintf("%s in SABnzbd's queue won't move. Let %s finish before you migrate, or add %s again on s5n after", count, them, them)
+	}
 	if stays {
 		// Before 3.5 a job's folder follows download_dir:
 		// https://github.com/sabnzbd/sabnzbd/blob/3.4.2/sabnzbd/nzbstuff.py
 		left.Why = they + " may not be in its queue on s5n"
-		left.Detail = fmt.Sprintf("%s in SABnzbd's queue may not move. Let %s finish before you move, or check its queue after", count, them)
+		left.Detail = fmt.Sprintf("%s in SABnzbd's queue may not move. Check its queue on s5n", count)
+		if in.Rehearsal {
+			left.Detail = fmt.Sprintf("%s in SABnzbd's queue may not move. Let %s finish before you migrate, or check its queue on s5n after", count, them)
+		}
 	}
 	return []rewrite.Left{left}
 }
