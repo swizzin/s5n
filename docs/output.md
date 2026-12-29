@@ -459,6 +459,13 @@ The apps past the eighth fold into one `+ 5 more` row that names them. The notes
 are a count, not a list: the page has them once each. `--details` prints the
 per-rewrite list for someone checking one row.
 
+If the way you sign in to an app will change, the confirm has a `!` row for it:
+
+```
+  ! calibre-web  admin will be renamed to your box login · box will replace the
+                 default password of admin and print the new one at the end
+```
+
 A media server's changes cell says how much of it comes across: `its whole data: artwork
 too` when the snapshot holds it, `its whole data, 48.0 GiB copied from /srv/apps/plex on
 this host` when a cutover on this host left the tree where it was, and `its state only:

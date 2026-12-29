@@ -86,8 +86,10 @@ func accounts(ctx context.Context, db *sql.DB, in rewrite.Input, rep *rewrite.Re
 	switch {
 	case admin >= 0 && len(users) == 1:
 		rep.Notes = append(rep.Notes, "its admin account will be renamed to your box login")
+		rep.SignIn = append(rep.SignIn, "admin will be renamed to your box login")
 	case admin >= 0:
 		rep.Notes = append(rep.Notes, "if none of its accounts has your box login's name, admin will be renamed to it")
+		rep.SignIn = append(rep.SignIn, "admin will be renamed to your box login, unless another account already has that name")
 	}
 	if len(reset) < len(users) {
 		rep.Notes = append(rep.Notes, "its accounts will keep their passwords")
@@ -99,6 +101,9 @@ func accounts(ctx context.Context, db *sql.DB, in rewrite.Input, rep *rewrite.Re
 			next = "change it after the move"
 		case len(users) == 1 && users[0].admin:
 			next += ". If you miss it, open Calibre-Web in your browser and set your own on your account page"
+		}
+		if in.ResetsPasswords {
+			rep.SignIn = append(rep.SignIn, fmt.Sprintf("box will replace the default password of %s and print the new one at the end", strings.Join(reset, " and ")))
 		}
 		rep.Notes = append(rep.Notes, fmt.Sprintf("the password of %s is still Calibre-Web's default. %s", strings.Join(reset, " and "), next))
 	}

@@ -171,6 +171,7 @@ type InstanceSummary struct {
 	Staged  Staged
 	Changes []rewrite.Change
 	Notes   []string
+	SignIn  []string
 	// Left are the values box will not touch, with reasons; they stop nothing, so
 	// they are shown before the confirm.
 	Left []rewrite.Left
@@ -1084,6 +1085,7 @@ func (m *migration) summary() Summary {
 			Changes:  rep.Changes,
 			Accounts: rep.Accounts,
 			Notes:    rep.Notes,
+			SignIn:   rep.SignIn,
 			Left:     rep.Left,
 			Owned:    rep.Owned,
 			Stopped:  rep.Stopped,
