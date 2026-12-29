@@ -1232,6 +1232,173 @@ case "$kubelet" in
     ;;
 esac
 
+# ---- the dual-stack spike: throwaway, never for main --------------------------
+[ "$fail" = 0 ] || fatal "the box failed its own checks before the spike"
+DS_V6=2001:db8:1::10
+DS_PEER=2001:db8:1::1
+# The pod's network namespace with the runner's resolv.conf: names are resolved out here.
+ds_gh=$(getent ahostsv4 github.com | awk '{ print $1; exit }')
+DS_UNIT=/etc/systemd/system/k0scontroller.service
+
+ds_check() { # ds_check <what> <want> <got>
+  # shellcheck disable=SC2254 # want is a pattern
+  case "$3" in
+    $2) echo "  ok: $1: $3" ;;
+    *) echo "  NO: $1: got [$3], want [$2]"; fail=1 ;;
+  esac
+}
+ds_wait() { # ds_wait <seconds> <command...>
+  local n=$1; shift
+  for _ in $(seq "$n"); do if "$@" >/dev/null 2>&1; then return 0; fi; sleep 1; done
+  echo "  NO: not true after ${n}s: $*"; fail=1
+}
+# shellcheck disable=SC2329 # these five are called by name, through ds_wait
+ds_node_has_v6() { grep -q fd5a < <(k get node -o jsonpath='{.items[0].spec.podCIDRs}'); }
+# shellcheck disable=SC2329
+ds_services_v6() { grep -q fd5a < <(k get servicecidr -o jsonpath='{.items[*].spec.cidrs}'); }
+# shellcheck disable=SC2329
+ds_router() {
+  grep -q fd5a /etc/cni/net.d/10-kuberouter.conflist &&
+    k -n kube-system wait pod -l k8s-app=kube-router --for=condition=Ready --timeout=1s
+}
+# shellcheck disable=SC2329
+ds_api() { k get --raw /readyz; }
+# shellcheck disable=SC2329
+ds_ready() {
+  [ -z "$(k get pod -A -o json | python3 -c 'import json, sys
+for p in json.load(sys.stdin)["items"]:
+    s = p["status"]
+    if s.get("phase") == "Succeeded" or any(o["kind"] == "Job" for o in p["metadata"].get("ownerReferences", [])): continue
+    if not any(c["type"] == "Ready" and c["status"] == "True" for c in s.get("conditions", [])): print(p["metadata"]["name"])')" ]
+}
+
+ds_probe() { # ds_probe <label> <want-in> <want-out>
+  local pod pid port got
+  pod=$(k -n "$NS" get pod -l app.kubernetes.io/name=qbittorrent -o jsonpath='{.items[0].metadata.name}')
+  port=$(k -n "$NS" get svc qbittorrent-peers -o jsonpath='{.spec.ports[0].nodePort}')
+  pid=$(k0s ctr -n k8s.io task ls | awk -v c="$(k -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="qbittorrent")].containerID}' | sed 's#.*//##')" '$1 == c { print $2 }')
+  echo "  $1: pod $(k -n "$NS" get pod "$pod" -o jsonpath='{.status.podIPs[*].ip}'), port ${port}"
+  echo "  qBittorrent listens on:"; nsenter -t "$pid" -n ss -Hlntu "sport = :${port}" | sed 's/^/    /'
+  got=no; ip netns exec peer python3 -c "import socket; socket.create_connection(('${DS_V6}', ${port}), 5)" 2>/dev/null && got=yes
+  ds_check "$1: a peer connects in over IPv6" "$2" "$got"
+  got=$(nsenter -t "$pid" -n curl -s -m 5 "http://[${DS_PEER}]:7000/" || echo no)
+  ds_check "$1: qBittorrent's pod connects out over IPv6" "$3" "$got"
+  got=$(nsenter -t "$pid" -n curl -s -m 10 --resolve "github.com:443:${ds_gh}" -o /dev/null -w '%{http_code}' https://github.com/ || true)
+  ds_check "$1: qBittorrent's pod connects out over IPv4" "[23]*" "$got"
+}
+
+log "dual-stack: an IPv6 peer outside the box"
+ip netns add peer
+ip link add up0 type veth peer name eth0 netns peer
+sysctl -qw net.ipv6.conf.up0.disable_ipv6=0
+ip -6 addr add "$DS_V6/64" dev up0 nodad; ip link set up0 up
+ip -n peer -6 addr add "$DS_PEER/64" dev eth0 nodad
+ip -n peer link set lo up; ip -n peer link set eth0 up
+ip -6 route replace default via "$DS_PEER" dev up0
+cat >"$WORK/echo.py" <<'PY'
+import socket
+s = socket.create_server(("::", 7000), family=socket.AF_INET6)
+while True:
+    c, a = s.accept()
+    c.recv(999); c.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + a[0].encode()); c.close()
+PY
+systemd-run -q --unit=ds-peer ip netns exec peer python3 "$WORK/echo.py"
+sleep 1
+ds_probe "before" no no
+
+log "dual-stack: convert the box in place"
+ds_started=$SECONDS
+ds_v4=$(k get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+k get node -o json >"$WORK/node-before.json"
+python3 - /etc/k0s/k0s.yaml <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+anchor = "    kuberouter:\n"
+assert s.count(anchor) == 1
+open(p, "w").write(s.replace(anchor, """    dualStack:
+      enabled: true
+      IPv6podCIDR: fd5a:5a5a:0::/108
+      IPv6serviceCIDR: fd5a:5a5a:1::/108
+""" + anchor))
+PY
+sed -i "s/--node-ip=${ds_v4}/--node-ip=${ds_v4},${DS_V6}/" "$DS_UNIT"
+grep -q -- "--node-ip=${ds_v4},${DS_V6}" "$DS_UNIT" || fatal "the unit's node-ip was not changed"
+systemctl daemon-reload; systemctl restart k0scontroller
+ds_wait 90 ds_api; ds_wait 60 ds_services_v6
+k delete node --all
+systemctl restart k0scontroller
+ds_wait 90 ds_api; ds_wait 90 ds_node_has_v6
+k -n kube-system delete pod -l k8s-app=kube-router; ds_wait 90 ds_router
+k delete pod -A -l k8s-app!=kube-router --wait=false >/dev/null
+sleep 5; ds_wait 240 ds_ready
+k -n "$NS" patch svc qbittorrent-peers -p '{"spec":{"ipFamilyPolicy":"PreferDualStack"}}'
+sleep 3
+echo "  converted in $((SECONDS - ds_started))s"
+k get node -o json >"$WORK/node-after.json"
+python3 - "$WORK/node-before.json" "$WORK/node-after.json" <<'PY'
+import json, sys
+a, b = (json.load(open(p))["items"][0]["metadata"] for p in sys.argv[1:])
+for kind in ("labels", "annotations"):
+    lost = {k: v for k, v in a.get(kind, {}).items() if k not in b.get(kind, {})}
+    print(f"  node {kind} lost with the old Node: {lost or 'none'}")
+PY
+
+ds_probe "after" yes "$DS_V6"
+
+log "dual-stack: the rest of the box"
+ds_pod6=$(k -n "$NS" get pod -l app.kubernetes.io/name=qbittorrent -o jsonpath='{.items[0].status.podIPs[1].ip}')
+ds_http=$(k -n "$NS" get pod -l app.kubernetes.io/name=qbittorrent -o jsonpath='{.items[0].spec.containers[0].ports[?(@.name=="http")].containerPort}')
+echo "  guard, before box is told: $(nft list table inet "$GUARD_TABLE" | tr '\n' ' ' | cut -c1-600)"
+ds_code=0; setpriv --reuid=65534 --regid=65534 --clear-groups "$BOX" host-guard probe --address "[${ds_pod6}]:${ds_http}" --timeout 5s || ds_code=$?
+echo "  uid 65534 -> [${ds_pod6}]:${ds_http}: exit ${ds_code} (3 is refused)"
+systemctl restart "$GUARD_UNIT" || true
+ds_code=0; setpriv --reuid=65534 --regid=65534 --clear-groups "$BOX" host-guard probe --address "[${ds_pod6}]:${ds_http}" --timeout 5s || ds_code=$?
+echo "  the same after the guard's unit restarts: exit ${ds_code}"
+ds_check "the login still answers over IPv4" 302 "$(curl_gw -o /dev/null -w '%{http_code}' "https://${DOMAIN}/sonarr/" || true)"
+ds_code=0; "$BOX" status || ds_code=$?
+echo "  box status exited ${ds_code}"
+ds_code=0; "$BOX" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" || ds_code=$?
+echo "  box update exited ${ds_code}"
+echo "  the peers Service after box update: $(k -n "$NS" get svc qbittorrent-peers -o jsonpath='{.spec.ipFamilyPolicy} {.spec.clusterIPs}')"
+ds_code=0; setpriv --reuid=65534 --regid=65534 --clear-groups "$BOX" host-guard probe --address "[${ds_pod6}]:${ds_http}" --timeout 5s || ds_code=$?
+echo "  uid 65534 -> the pod over IPv6 after box update: exit ${ds_code}"
+
+log "dual-stack: box bootstrap on the converted box, for the guard"
+ds_code=0
+"$BOX" bootstrap --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" || ds_code=$?
+echo "  box bootstrap exited ${ds_code}"
+nft list table inet "$GUARD_TABLE" | sed 's/^/    /'
+ds_pod6=$(k -n "$NS" get pod -l app.kubernetes.io/name=qbittorrent -o jsonpath='{.items[0].status.podIPs[1].ip}')
+ds_code=0; setpriv --reuid=65534 --regid=65534 --clear-groups "$BOX" host-guard probe --address "[${ds_pod6}]:${ds_http}" --timeout 5s || ds_code=$?
+ds_check "uid 65534 is refused over IPv6 after box bootstrap" 3 "$ds_code"
+ds_code=0; "$BOX" host-guard probe --address "[${ds_pod6}]:${ds_http}" --timeout 5s || ds_code=$?
+ds_check "root still connects over IPv6" 0 "$ds_code"
+ds_check "the unit still has both addresses" "*${DS_V6}*" "$(grep -o 'node-ip=[^ ]*' "$DS_UNIT")"
+ds_probe "after bootstrap" yes "$DS_V6"
+
+log "dual-stack: the login over IPv6, from outside the box"
+ds_front() {
+  ip netns exec peer curl -sS --max-time 10 --resolve "${DOMAIN}:443:[${DS_V6}]" --cacert "$WORK/root-ca.pem" \
+    -o /dev/null -w '%{http_code}' "https://${DOMAIN}/sonarr/" 2>&1 || true
+}
+echo "  before: $(ds_front)"
+ds_pool=$(k -n metallb-system get ipaddresspool -o jsonpath='{.items[0].metadata.name}')
+k -n metallb-system patch ipaddresspool "$ds_pool" --type=json -p '[{"op":"add","path":"/spec/addresses/-","value":"'"$DS_V6"'/128"}]'
+k apply -f - <<Y
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata: {name: ds-dual, namespace: s5n-gateway}
+spec: {ipFamily: DualStack}
+Y
+k -n s5n-gateway patch gateway s5n --type=merge -p '{"spec":{"infrastructure":{"parametersRef":{"group":"gateway.envoyproxy.io","kind":"EnvoyProxy","name":"ds-dual"}}}}'
+for _ in $(seq 60); do [ "$(ds_front)" != 302 ] || break; sleep 2; done
+k -n envoy-gateway-system get svc -o wide
+echo "  Gateway addresses: $(k -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[*].value}')"
+ds_check "an app route over IPv6 asks for the login" 302 "$(ds_front)"
+ds_check "the login still answers over IPv4" 302 "$(curl_gw -o /dev/null -w '%{http_code}' "https://${DOMAIN}/sonarr/" || true)"
+"$BOX" status || true
+[ "$MODE" = old-box ] || exit "$fail"
+
 # ---- the update path, once on k0s -------------------------------------------
 log "box update --yes against the same tree: current, so nothing moves"
 release_secrets_before=$(k -n "$NS" get secret -l owner=helm,name=s5n -o name | sort)
