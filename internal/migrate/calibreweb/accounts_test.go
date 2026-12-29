@@ -84,7 +84,7 @@ func TestAMigratedAccountKeepsItsPassword(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The person agrees to the summary before the install asks for the login (#575).
-			if !slices.Equal(before.Notes, check.Notes) || !slices.Equal(before.Changes, check.Changes) {
+			if !slices.Equal(before.Notes, check.Notes) || !slices.Equal(before.Changes, check.Changes) || !slices.Equal(before.SignIn, check.SignIn) {
 				t.Errorf("the login changes the summary:\n%v\n%v", before, check)
 			}
 			rep, err := rewriter.Write(t.Context(), in)
@@ -130,6 +130,40 @@ func TestTheNoteSaysHowToSetAMissedPassword(t *testing.T) {
 			}
 			if got := strings.Contains(strings.Join(rep.Notes, "\n"), "set your own on your account page"); got != c.want {
 				t.Errorf("the notes say how: %v, want %v: %q", got, c.want, rep.Notes)
+			}
+		})
+	}
+}
+
+func TestThePlanSaysHowSigningInWillChange(t *testing.T) {
+	const (
+		stock   = "('admin', 'a', 479, '" + defaultScrypt + "')"
+		renamed = "admin will be renamed to your box login"
+		maybe   = "admin will be renamed to your box login, unless another account already has that name"
+	)
+	for _, c := range []struct {
+		name, users string
+		oldChart    bool
+		want        []string
+	}{
+		{name: "stock swizzin", users: stock,
+			want: []string{renamed, "box will replace the default password of admin and print the new one at the end"}},
+		{name: "a password of their own", users: "('admin', 'a', 479, 'theirs')", want: []string{renamed}},
+		{name: "a chart that can't reset one", users: stock, oldChart: true, want: []string{renamed}},
+		{name: "two on the default", users: stock + ", ('bob', 'b', 2, '" + defaultScrypt + "')",
+			want: []string{maybe, "box will replace the default password of admin and bob and print the new one at the end"}},
+		{name: "no admin", users: "('bob', 'b', 1, 'theirs')"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cut := strings.Index(fixture, "INSERT INTO user")
+			in := setup(t, fixture[:cut]+"INSERT INTO user (name, email, role, password) VALUES "+c.users+";")
+			in.ResetsPasswords = !c.oldChart
+			rep, err := rewriter.Check(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(rep.SignIn, c.want) {
+				t.Errorf("the plan says %q, want %q", rep.SignIn, c.want)
 			}
 		})
 	}
