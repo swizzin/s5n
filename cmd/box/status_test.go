@@ -614,6 +614,9 @@ func TestStatusAppRowsSayPinnedOrHeld(t *testing.T) {
 		"radarr":      {Digest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
 	}
 	f.Holds = []snapshot.Hold{{App: "sonarr", Avoiding: snapshot.ImageRef{Tag: "6.3"}}}
+	if got := statusPin(statusFacts{Pins: map[string]valuePin{"radarr": {Tag: "6.2.0", Digest: "sha256:bb"}}}, "radarr"); got != "pinned" {
+		t.Errorf("a tag with a digest says %q, want pinned: the digest wins", got)
+	}
 	got := statusScreenText(f)
 	want := []string{
 		"· qbittorrent    5.3.1-lt2.1  ready 12d · pinned (follows 5.3-lt2.1)",

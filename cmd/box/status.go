@@ -493,7 +493,7 @@ func statusPin(f statusFacts, app string) string {
 	switch {
 	case !ok:
 		return ""
-	case p.Tag != "":
+	case p.Tag != "" && p.Digest == "":
 		return "pinned (follows " + p.Tag + ")"
 	default:
 		return "pinned"
