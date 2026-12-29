@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1222,6 +1224,8 @@ func (f *fakeStack) sabnzbdHandler(urlBase, key string) http.HandlerFunc {
 			f.serveSabGet(w, q)
 		case "set_config":
 			f.serveSabSet(w, q)
+		case "get_cats":
+			writeJSON(w, map[string]any{"categories": slices.Sorted(maps.Keys(f.sabCats))})
 		default:
 			http.Error(w, "unexpected mode "+q.Get("mode"), http.StatusBadRequest)
 		}
