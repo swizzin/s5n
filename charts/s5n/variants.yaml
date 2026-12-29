@@ -15,7 +15,7 @@ qbittorrent:
     # a reason to run another: the same image as lt2.1, whose block says what 2.1 is.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.2-lt2.1"
-    digest: sha256:426ba7eaad458227bdec01473fb066f3857f45efbcb794bd1e9402d2370d5ed0
+    digest: sha256:2b09d80dffecf1c51200140eee23041679314a9cdfcbcb4a879485c2bd11d0da
   home-operations:
     # The image the default variant named until the project built its own. A box on
     # `default` moves to the project's build; this is the name that keeps home-operations'
@@ -32,7 +32,7 @@ qbittorrent:
     # qBittorrent's, and libtorrent's release is pinned by the digest alone.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.2-lt1.2"
-    digest: sha256:6b8f2f15c5e5c977c4bc4f2495841c3248492345d62f0273d26c8f5b936ef2d6
+    digest: sha256:949f08df3a3eea4bb358cea1312a6787b930768bd676258b8d0f2c53ec71718f
   lt1.2-10g:
     # lt1.2 with two larger compiled-in network buffers for 10 Gbit links --
     # max_peer_recv_buffer_size 4 MiB and send_not_sent_low_watermark 1 MiB -- and nothing
@@ -41,21 +41,21 @@ qbittorrent:
     # keep musl's allocator.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.2-lt1.2-10g"
-    digest: sha256:0b61292bd07997df05206e40f7b9b2b0940a0af7f3a73a240977591af3d6f84a
+    digest: sha256:e868daa7348fca0cd19d8edf9053bd33d04fc099306e3b2afe0b06abb8eca91d
   lt2.1:
     # The same build on libtorrent 2.1. 2.0 copied files through mmap; 2.1 reads and writes
     # with pread/pwrite and a cache of its own (src/session.cpp:492, src/pread_disk_io.cpp:329
     # at v2.1.3), sized from qBittorrent's Session\DiskQueueSize.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.2-lt2.1"
-    digest: sha256:426ba7eaad458227bdec01473fb066f3857f45efbcb794bd1e9402d2370d5ed0
+    digest: sha256:2b09d80dffecf1c51200140eee23041679314a9cdfcbcb4a879485c2bd11d0da
   lt2.1-10g:
     # lt2.1 with the same two buffers, and nothing else: the libtorrent line and the link
     # profile are independent axes. The chart seeds a 512 MiB Session\DiskQueueSize on it
     # (internal/qbtconf), the size a 10 Gbit link was measured with.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.2-lt2.1-10g"
-    digest: sha256:586b95c49a59acfd873571b9ea8787e7d3f55001baa6281dde3845d153ee289d
+    digest: sha256:e07313ddea12252b6659988e881b6633c95777e5be79802eed1ee722b2e3e124
 
 transmission:
   default:
@@ -73,7 +73,7 @@ rtorrent:
     # SCGI socket under /run/rtorrent (README of github.com/swizzin/containers apps/rtorrent).
     repository: ghcr.io/swizzin/rtorrent
     tag: "0.16.32"
-    digest: sha256:4fd5420256abb4c820a3ed01506eeeaec9326c62db15d9601fb2fe548c09aa5a
+    digest: sha256:e57e26ab8bf46f1c994a1527fbd2e0c3f11ea0619bfa36d72ad81c9878eb6de2
 
 rutorrent:
   default:
@@ -82,13 +82,13 @@ rutorrent:
     # rutorrent-tree init step (README of github.com/swizzin/containers apps/rutorrent).
     repository: ghcr.io/swizzin/rutorrent
     tag: "5.3.30"
-    digest: sha256:3a614174d5ec0b28aac55f84b10b74823478e6bcdaf616eba137669101e6e9f6
+    digest: sha256:9034cdb3a7da73876895d34008e6731b2376d36d7bab38afa2e8d203af3b6704
   full:
     # The full build adds ffmpeg and sox, which the screenshot and spectrogram plugins run.
     # Same tree, same php-fpm; only the two programs differ.
     repository: ghcr.io/swizzin/rutorrent
     tag: "5.3.30-full"
-    digest: sha256:73d711c92d958636d4ed080691a7ebe1e7e45b858d55c8f921b0248e39dad627
+    digest: sha256:920c74a7b1b564ea9a38b9a752090a42356a8c2c9d222cdf0fe7612843f8b67b
 
 nginx:
   default:
@@ -106,13 +106,13 @@ deluge:
     # line, and the one its alert thread does not crash under.
     repository: ghcr.io/swizzin/deluge
     tag: "2.2.0"
-    digest: sha256:c86e01708eb3609d9b811206e1a2042d2e3b43922a5d7df93ab61c448fad3a9a
+    digest: sha256:8b00f38ff6858df834a6886a6b66aeddfb485aa93d7ce4fcd975d4c14c4a217f
   lt1.2:
     # The same release on libtorrent 1.2.20, for parity with qBittorrent's default variant;
     # it carries the 1.2 alert-thread crash under load (apps/deluge/README.md, "Tags").
     repository: ghcr.io/swizzin/deluge
     tag: "2.2.0-lt1.2.20"
-    digest: sha256:129fb32cd2253a0892bcc324a15da22a6b75448ef93635bc6b91d6fb58f788d2
+    digest: sha256:5ef8951ce19669502bc5cc492b6f4feedc2649e031200bc954bc85e190c7045b
 
 sonarr:
   default:
