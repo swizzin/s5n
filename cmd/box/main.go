@@ -1496,7 +1496,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	if err != nil {
 		return err
 	}
-	if res.Domain != "" {
+	if res.Domain != "" && !o.adopting {
 		out.Banner("seedbox ready", res.Domain)
 	}
 	// The login is printed here and nowhere else, password only when box made it.

@@ -255,6 +255,18 @@ func TestUnfinishedDownloadsAreReported(t *testing.T) {
 			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 				t.Errorf("the report says %q, want %q", got, c.want)
 			}
+			if strings.Contains(got, "before you migrate") {
+				t.Errorf("SABnzbd is stopped by now, and the report says %q", got)
+			}
+			in.Rehearsal = true
+			if rep, err = rewriter.Check(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range rep.Left {
+				if !strings.Contains(l.Detail, "before you migrate") {
+					t.Errorf("a rehearsal says %q, and SABnzbd still runs", l.Detail)
+				}
+			}
 		})
 	}
 }
