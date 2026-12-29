@@ -176,6 +176,9 @@ rows:
   - do: finish a rollback that was killed
     run: [apply, update]
     e2e: {update: "a killed rollback: box apply puts back"}
+  - do: hold a pinned app whose update failed
+    run: [pin, update]
+    e2e: {update: "box update --timer: the next run leaves Prowlarr alone"}
   - do: try a failed release again
     run: [update --retry]
     unit: [internal/update TestARetryTakesTheHeldReleaseAgain]
