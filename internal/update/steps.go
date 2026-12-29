@@ -330,6 +330,7 @@ func appDecision(app string, values map[string]any, oldImages, newImages map[str
 func shippedMove(app string, values map[string]any, oldImage, newImage admission.Image, holds []snapshot.Hold, answers map[string]pin.Answer) (appMove, ImageChange) {
 	// What the chart did is remembered first, because the pin may hide it.
 	chartMoved := imageMoved(oldImage, newImage)
+	shipped := imageRef(newImage)
 	tag, digest := pinOf(values, app)
 	pinned := tag != "" || digest != ""
 	switch {
@@ -337,7 +338,7 @@ func shippedMove(app string, values map[string]any, oldImage, newImage admission
 		oldImage.Digest, newImage.Digest = digest, digest
 	case tag != "":
 		if answer, ok := answers[app]; ok {
-			return pinnedMove(answer, chartMoved)
+			return pinnedMove(answer, chartMoved, shipped)
 		}
 		// A tag pin with no registry answer drops the digest: box cannot see
 		// whether the tags match, and must not read a rebuild as no move.
@@ -357,7 +358,7 @@ func shippedMove(app string, values map[string]any, oldImage, newImage admission
 	if imageMoved(oldImage, newImage) {
 		return moveMoves, ImageChange{Ran: imageRef(oldImage), MovedTo: imageRef(newImage)}
 	}
-	if chartMoved && pinned {
+	if chartMoved && pinned && (digest == "" || digest != shipped.Digest) {
 		return moveHeld, ImageChange{}
 	}
 	return moveNone, ImageChange{}
@@ -365,7 +366,7 @@ func shippedMove(app string, values map[string]any, oldImage, newImage admission
 
 // pinnedMove decides a tag-pinned app from what the tag resolved to: a rebuilt tag
 // is an image move, and the chart's own pins are not the app's image at all.
-func pinnedMove(answer pin.Answer, chartMoved bool) (appMove, ImageChange) {
+func pinnedMove(answer pin.Answer, chartMoved bool, shipped snapshot.ImageRef) (appMove, ImageChange) {
 	ran := snapshot.ImageRef{Repository: answer.Repository, Tag: answer.Tag, Digest: answer.Recorded}
 	movedTo := snapshot.ImageRef{Repository: answer.Repository, Tag: answer.Tag, Digest: answer.Digest}
 	switch {
@@ -374,7 +375,7 @@ func pinnedMove(answer pin.Answer, chartMoved bool) (appMove, ImageChange) {
 		return moveNone, ImageChange{}
 	case answer.Recorded == "" || answer.Moved():
 		return moveMoves, ImageChange{Ran: ran, MovedTo: movedTo}
-	case chartMoved:
+	case chartMoved && !sameImage(movedTo, shipped):
 		return moveHeld, ImageChange{}
 	}
 	return moveNone, ImageChange{}

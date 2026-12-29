@@ -148,7 +148,8 @@ func statusProblemCount(f statusFacts) int {
 	}
 	if f.AppsReason == "" {
 		for _, app := range f.Apps {
-			if !app.Updating && (!app.Ready || app.StoppedToCopy || app.Restoring) {
+			_, _, signInPending := wiring.SignInPending(f.Wiring.Steps, app.App)
+			if !app.Updating && (!app.Ready && (!app.Starting || signInPending) || app.StoppedToCopy || app.Restoring) {
 				n++
 			}
 		}
@@ -345,6 +346,8 @@ func statusAppRows(f statusFacts) []say.Row {
 		case signInPending && !app.Ready:
 			row.Mark, row.Facts = say.MarkNeeds, []string{"not ready: " + step + " is pending"}
 			row.Why, row.Command = detail, statusApplyCommand
+		case app.Starting:
+			row.Facts = []string{"starting"}
 		case app.Scaled:
 			row.Facts = []string{"scaled to zero"}
 		case app.NoPod:
@@ -493,7 +496,7 @@ func statusPin(f statusFacts, app string) string {
 	switch {
 	case !ok:
 		return ""
-	case p.Tag != "":
+	case p.Tag != "" && p.Digest == "":
 		return "pinned (follows " + p.Tag + ")"
 	default:
 		return "pinned"

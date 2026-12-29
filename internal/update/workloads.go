@@ -3,6 +3,7 @@ package update
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -431,8 +432,6 @@ func (w *Workloads) Readiness(ctx context.Context, booted time.Time) (map[string
 			h.Reason = fmt.Sprintf("restarting, %s", plural(int(restarts[app]), "restart", "restarts"))
 		case rebooted[app]:
 			h.Reason = "starting"
-		default:
-			h.Reason = "not ready"
 		}
 		out[app] = h
 	}
@@ -458,6 +457,7 @@ type Instance struct {
 	// Updating is from the stop for a copy until the new pod is ready, while the box process
 	// that stopped it is running (#557, #578).
 	Updating bool
+	Starting bool
 	// NoPod says no pod of the instance is there yet.
 	NoPod bool
 	// Since is when the pod's Ready condition became true; zero when it is not
@@ -525,6 +525,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 			}
 		}
 		inst.Updating = (inst.StoppedToCopy || inst.Restoring || !inst.Ready && !inst.Scaled) && stillRunning(set.Annotations[stoppedByMark])
+		inst.Starting = !inst.Ready && !inst.Scaled && !inst.Updating && rollingOut(set) && startingNormally(inst, pod, pods, time.Now())
 		if inst.Scaled {
 			inst.Ready = true
 		}
@@ -532,6 +533,35 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+func rollingOut(set *appsv1.StatefulSet) bool {
+	return set.Status.ObservedGeneration < set.Generation || set.Status.CurrentRevision != set.Status.UpdateRevision
+}
+
+func startingNormally(inst Instance, pod *corev1.Pod, pods []corev1.Pod, now time.Time) bool {
+	if pod == nil {
+		return slices.ContainsFunc(pods, func(p corev1.Pod) bool {
+			return p.Labels[nameLabel] == inst.Name && p.DeletionTimestamp != nil && now.Before(p.DeletionTimestamp.Add(time.Minute))
+		})
+	}
+	if inst.Restarts > 0 || inst.InitRestarts > 0 || inst.LoginWait != "" || !now.Before(pod.CreationTimestamp.Add(DefaultHealthWait)) {
+		return false
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse {
+			return false
+		}
+	}
+	for _, status := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		if w := status.State.Waiting; w != nil && w.Reason != "" && w.Reason != "ContainerCreating" && w.Reason != "PodInitializing" {
+			return false
+		}
+		if t := status.State.Terminated; t != nil && t.ExitCode != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // newestPods is each instance's newest pod. A StatefulSet's pod carries the instance as its

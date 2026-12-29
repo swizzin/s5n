@@ -162,8 +162,8 @@ func (h healthRead) command(app string, state update.State) string {
 	return logsCommand(app)
 }
 
-// rollbackable: the app moved in the last step, was not put back, and that
-// step's copy is newest.
+// rollbackable: the app moved in the last step, was not put back by box or by hand,
+// and that step's copy is newest.
 func (h healthRead) rollbackable(app string, state update.State) bool {
 	step := state.LastStep
 	if step == nil || h.ConfigRoot == "" {
@@ -172,8 +172,12 @@ func (h healthRead) rollbackable(app string, state update.State) bool {
 	if !contains(step.Moved, app) || contains(step.RolledBack, app) {
 		return false
 	}
-	path, _, err := snapshot.Newest(snapshot.Root(h.ConfigRoot), app)
+	path, copied, err := snapshot.Newest(snapshot.Root(h.ConfigRoot), app)
 	if err != nil {
+		return false
+	}
+	holds, err := snapshot.LoadHolds(h.ConfigRoot)
+	if err != nil || update.RolledBack(h.Values, holds, app, snapshot.StepName(path), copied.Image) {
 		return false
 	}
 	return strings.HasPrefix(snapshot.StepName(path), step.From+"-"+step.To+"-")

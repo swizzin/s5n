@@ -467,7 +467,7 @@ func TestReadinessSaysWhyAnAppIsNotReady(t *testing.T) {
 			name: "running but not ready",
 			sets: []*appsv1.StatefulSet{statefulSet("sonarr", "sonarr", 1, 1, 1, 1)},
 			pods: []*corev1.Pod{readyPod("sonarr-0", "sonarr", false, 0)},
-			want: AppHealth{Ready: false, Reason: "not ready"},
+			want: AppHealth{Ready: false},
 		},
 		{
 			name: "restarting",
@@ -484,13 +484,13 @@ func TestReadinessSaysWhyAnAppIsNotReady(t *testing.T) {
 		{
 			name: "no pod yet",
 			sets: []*appsv1.StatefulSet{statefulSet("sonarr", "sonarr", 1, 1, 0, 1)},
-			want: AppHealth{Ready: false, Reason: "not ready"},
+			want: AppHealth{Ready: false},
 		},
 		{
 			name: "a rollout that has not finished is not up",
 			sets: []*appsv1.StatefulSet{statefulSet("sonarr", "sonarr", 2, 1, 1, 0)},
 			pods: []*corev1.Pod{readyPod("sonarr-0", "sonarr", true, 0)},
-			want: AppHealth{Ready: false, Reason: "not ready"},
+			want: AppHealth{Ready: false},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -776,6 +776,72 @@ func TestInstancesReadsEveryInstanceReadyOrNot(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Instances = %+v, want %+v", got, want)
+	}
+}
+
+func TestInstancesSaysAnAppIsStartingWhileItsRolloutGoesOn(t *testing.T) {
+	ago := func(d time.Duration) metav1.Time { return metav1.NewTime(time.Now().Add(-d)) }
+	for _, c := range []struct {
+		name string
+		set  func(*appsv1.StatefulSet)
+		pod  func(*corev1.Pod)
+		none bool
+		want bool
+	}{
+		{name: "the new pod is starting", want: true},
+		{name: "its container is being made", pod: func(p *corev1.Pod) {
+			p.Status.ContainerStatuses[0].State.Waiting = &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}
+		}, want: true},
+		{name: "the old pod is stopping", pod: func(p *corev1.Pod) {
+			until := metav1.NewTime(time.Now().Add(20 * time.Second))
+			p.DeletionTimestamp, p.Finalizers = &until, []string{"test/keep"}
+		}, want: true},
+		{name: "the old pod never went away", pod: func(p *corev1.Pod) {
+			until := ago(5 * time.Minute)
+			p.DeletionTimestamp, p.Finalizers = &until, []string{"test/keep"}
+		}},
+		{name: "no pod at all", none: true},
+		{name: "no rollout", set: func(s *appsv1.StatefulSet) { s.Status.CurrentRevision = "new" }},
+		{name: "past box's own wait", pod: func(p *corev1.Pod) { p.CreationTimestamp = ago(DefaultHealthWait + time.Minute) }},
+		{name: "it crashed", pod: func(p *corev1.Pod) { p.Status.ContainerStatuses[0].RestartCount = 1 }},
+		{name: "its settings step crashed", pod: func(p *corev1.Pod) {
+			p.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "config", RestartCount: 1}}
+		}},
+		{name: "its image can't be pulled", pod: func(p *corev1.Pod) {
+			p.Status.ContainerStatuses[0].State.Waiting = &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}
+		}},
+		{name: "its container can't be made", pod: func(p *corev1.Pod) {
+			p.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "config", State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "CreateContainerConfigError"}}}}
+		}},
+		{name: "no server can run it", pod: func(p *corev1.Pod) {
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodScheduled, Status: corev1.ConditionFalse})
+		}},
+		{name: "ready", pod: func(p *corev1.Pod) { p.Status.Conditions[0].Status = corev1.ConditionTrue }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			set := statefulSet("sonarr", "sonarr", 2, 2, 0, 1)
+			set.Status.CurrentRevision, set.Status.UpdateRevision = "old", "new"
+			if c.set != nil {
+				c.set(set)
+			}
+			objs := []runtime.Object{set}
+			if !c.none {
+				pod := instancePod("sonarr", "sonarr", false, time.Now(), 0, time.Time{}, "")
+				pod.CreationTimestamp = ago(time.Minute)
+				if c.pod != nil {
+					c.pod(pod)
+				}
+				objs = append(objs, pod)
+			}
+			got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(objs...)).Instances(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].Starting != c.want {
+				t.Errorf("Instances = %+v, want starting %v", got, c.want)
+			}
+		})
 	}
 }
 
