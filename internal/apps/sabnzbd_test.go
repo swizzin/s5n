@@ -55,6 +55,13 @@ func (f *fakeSabnzbd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.serveGetConfig(w, q)
 	case "set_config":
 		f.serveSetConfig(w, q)
+	case "get_cats":
+		f.addDefaults()
+		names := []string{}
+		for name := range f.cats {
+			names = append(names, name)
+		}
+		writeJSON(w, map[string]any{"categories": names})
 	default:
 		http.Error(w, "unexpected mode "+q.Get("mode"), http.StatusBadRequest)
 	}
@@ -85,8 +92,24 @@ func (f *fakeSabnzbd) serveGetConfig(w http.ResponseWriter, q url.Values) {
 	}
 }
 
+// addDefaults is get_categories at 5.2.0:
+// https://github.com/sabnzbd/sabnzbd/blob/5.2.0/sabnzbd/config.py#L1183
+func (f *fakeSabnzbd) addDefaults() {
+	if _, ok := f.cats["*"]; ok {
+		return
+	}
+	for _, name := range []string{"*", "movies", "tv", "audio", "software"} {
+		f.cats[name] = ""
+	}
+}
+
 func (f *fakeSabnzbd) serveGetCategories(w http.ResponseWriter, keyword string) {
 	if keyword == "" {
+		if len(f.cats) == 0 {
+			writeJSON(w, map[string]any{"config": map[string]any{}})
+			return
+		}
+		f.addDefaults()
 		list := []any{}
 		for name, dir := range f.cats {
 			list = append(list, map[string]any{"name": name, "dir": dir})
@@ -227,6 +250,24 @@ func TestSabnzbdCreatesACategoryWithItsDirectory(t *testing.T) {
 	}
 	if f.cats["4k/movies"] != "/data/downloads/4K/Movies" {
 		t.Fatalf("dir not repaired: %q", f.cats["4k/movies"])
+	}
+}
+
+func TestSabnzbdKeepsTheFirstCategoryOfAFreshInstall(t *testing.T) {
+	f := newFakeSabnzbd()
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	s := NewSabnzbd(srv.URL, "/sabnzbd", f.key)
+	for name, want := range map[string]Change{"tv": Updated, "movies": Updated, "prowlarr": Created} {
+		if change, err := s.EnsureCategory(t.Context(), name, name); err != nil || change != want {
+			t.Errorf("%s = %v, %v; want %v", name, change, err, want)
+		}
+	}
+	for _, name := range []string{"tv", "movies", "prowlarr"} {
+		if f.cats[name] != name {
+			t.Errorf("%s has the folder %q", name, f.cats[name])
+		}
 	}
 }
 

@@ -229,6 +229,16 @@ func (s *Sabnzbd) EnsureCategory(ctx context.Context, name, dir string) (Change,
 	if err != nil {
 		return Unchanged, err
 	}
+	if !ok {
+		// The first listing adds SABnzbd's default categories over any of the same name:
+		// https://github.com/sabnzbd/sabnzbd/blob/5.2.0/sabnzbd/config.py#L1183
+		if err := s.call(ctx, "get_cats", nil, nil); err != nil {
+			return Unchanged, fmt.Errorf("list categories: %w", err)
+		}
+		if cur, ok, err = s.Category(ctx, key); err != nil {
+			return Unchanged, err
+		}
+	}
 	if ok && cur.Dir == dir {
 		return Unchanged, nil
 	}
