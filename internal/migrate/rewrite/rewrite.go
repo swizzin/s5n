@@ -195,7 +195,8 @@ type Report struct {
 	// for the app isn't on it (#577).
 	KeepsPassword bool
 	// Notes are things the operator should know that stop nothing.
-	Notes []string
+	Notes  []string
+	SignIn []string
 	// Owned are the connections this app holds to another app that the rewrite
 	// pointed at the box; wiring adopts them by ID instead of creating seconds
 	// (docs/box.md, "Migrated connections are adopted by ID").

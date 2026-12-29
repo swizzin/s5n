@@ -115,6 +115,23 @@ apps           carries    changes
 	}
 }
 
+func TestTheSummaryShowsASignInChangePastTheFold(t *testing.T) {
+	s := Summary{Instances: make([]InstanceSummary, foldAt)}
+	for i := range s.Instances {
+		s.Instances[i].App = "sonarr"
+	}
+	s.Instances = append(s.Instances, InstanceSummary{App: "calibre-web", SignIn: []string{
+		"admin will be renamed to your box login",
+		"box will replace the default password of admin and print the new one at the end",
+	}})
+	want := `  ! calibre-web  admin will be renamed to your box login · box will replace the
+                 default password of admin and print the new one at the end
+`
+	if got := renderGrouped(s); !strings.Contains(got, want) {
+		t.Fatalf("the summary is:\n%s\nwant the rows:\n%s", got, want)
+	}
+}
+
 func TestTheNotesAreSaidOnce(t *testing.T) {
 	if rendered := renderGrouped(groupedFixture()); strings.Contains(rendered, "RemotePathMappings") {
 		t.Errorf("the screen lists a note, and the notes are a count with the report:\n%s", rendered)

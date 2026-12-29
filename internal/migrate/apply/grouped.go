@@ -65,7 +65,7 @@ func (s Summary) Grouped() Grouped {
 	if rows := s.dataRows(); len(rows) > 0 {
 		g.Blocks = append(g.Blocks, Group{Rows: rows})
 	}
-	if rows := s.needsYou(); len(rows) > 0 {
+	if rows := append(s.needsYou(), s.signInRows()...); len(rows) > 0 {
 		g.Blocks = append(g.Blocks, Group{Rows: rows})
 	}
 	if footer := s.footer(); footer != "" {
@@ -384,6 +384,16 @@ func (s Summary) needsYou() []say.TableRow {
 		// One state word and one reason: the value stays, and the clause says
 		fact := strings.Join(g.what, " and ")
 		rows = append(rows, say.TableRow{Glyph: "!", Name: strings.Join(apps, ", "), State: stateKept, Facts: []string{fact, why}})
+	}
+	return rows
+}
+
+func (s Summary) signInRows() []say.TableRow {
+	var rows []say.TableRow
+	for _, in := range s.Instances {
+		if len(in.SignIn) > 0 {
+			rows = append(rows, say.TableRow{Glyph: say.MarkNeeds, Name: in.App, Facts: in.SignIn})
+		}
 	}
 	return rows
 }
