@@ -185,3 +185,93 @@ func TestARetryKeepsThePinInTheRollbackCommand(t *testing.T) {
 		t.Fatalf("retry's rollback row dropped --pin for a pinned app with a run list:\n%s", out)
 	}
 }
+
+func TestAStableBoxNeverRetriesACandidate(t *testing.T) {
+	h := newHarness(t)
+	h.u.BoxVersion = "0.5.0"
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0-rc.1", "0.4.0", "0.4.0", digestB)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestC)
+	h.state.state.Failed = []string{"0.5.0-rc.1"}
+
+	res, err := h.retry(t)
+	if err != nil {
+		t.Fatalf("update --retry: %v\n%s", err, h.out)
+	}
+	if !res.NothingHeld || res.Retried != "" {
+		t.Fatalf("result = %+v, want nothing held for a stable box", res)
+	}
+	if len(h.app.calls) != 0 || h.confirm.asks != 0 || h.state.saves != 0 {
+		t.Fatalf("a retry with nothing to take wrote: applies=%d asks=%d saves=%d", len(h.app.calls), h.confirm.asks, h.state.saves)
+	}
+}
+
+func TestAStableBoxRetriesTheReleaseBelowAHeldCandidate(t *testing.T) {
+	h := newHarness(t)
+	h.u.BoxVersion = "0.6.0"
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.charts.publish("0.6.0-rc.1", "0.4.0", "0.4.0", digestC)
+	h.state.state.Failed = []string{"0.5.0", "0.6.0-rc.1"}
+
+	res, err := h.retry(t)
+	if err != nil {
+		t.Fatalf("update --retry: %v\n%s", err, h.out)
+	}
+	if res.Retried != "0.5.0" || res.Target != "0.5.0" {
+		t.Fatalf("Retried %q, Target %q; want the held stable release 0.5.0", res.Retried, res.Target)
+	}
+}
+
+func TestACandidateBoxRetriesItsHeldCandidate(t *testing.T) {
+	h := newHarness(t)
+	h.u.BoxVersion = "0.5.0-rc.2"
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0-rc.1", "0.4.0", "0.4.0", digestB)
+	h.state.state.Failed = []string{"0.5.0-rc.1"}
+
+	res, err := h.retry(t)
+	if err != nil {
+		t.Fatalf("update --retry: %v\n%s", err, h.out)
+	}
+	if res.Retried != "0.5.0-rc.1" || res.Target != "0.5.0-rc.1" {
+		t.Fatalf("Retried %q, Target %q; want the held candidate", res.Retried, res.Target)
+	}
+}
+
+func TestAStableBoxRunningAFailedCandidateIsToldTheWayOut(t *testing.T) {
+	h := newHarness(t)
+	h.u.BoxVersion = "0.5.0"
+	h.charts.publish("0.5.0-rc.1", "0.4.0", "0.4.0", digestB)
+	h.rel.state.ChartVersion = "0.5.0-rc.1"
+	h.state.state.Failed = []string{"0.5.0-rc.1"}
+	h.state.state.LastStep = &StepRecord{
+		From: "0.4.0", To: "0.5.0-rc.1", At: h.now, Outcome: OutcomeFailed,
+		Gate: gateHealth, Moved: []string{"sonarr"},
+	}
+	h.cluster.notReady = []string{"sonarr"}
+
+	res, err := h.retry(t)
+	if err != nil {
+		t.Fatalf("update --retry: %v\n%s", err, h.out)
+	}
+	if !res.NothingHeld || !strings.Contains(h.out.String(), "$ sudo box rollback sonarr") {
+		t.Fatalf("NothingHeld %v, want the rollback for the app that is down:\n%s", res.NothingHeld, h.out)
+	}
+}
+
+func TestAStableBoxDoesNotReportAHeldCandidateAsSkipped(t *testing.T) {
+	h := newHarness(t)
+	h.u.BoxVersion = "0.6.0"
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.state.state.Failed = []string{"0.5.0", "0.6.0-rc.1"}
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if !reflect.DeepEqual(res.Skipped, []string{"0.5.0"}) || strings.Contains(h.out.String(), "0.6.0-rc.1") {
+		t.Fatalf("Skipped = %v, want only the release this box would take:\n%s", res.Skipped, h.out)
+	}
+}

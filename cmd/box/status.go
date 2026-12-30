@@ -295,7 +295,7 @@ func statusHeld(f statusFacts) string {
 	if f.HoldBox {
 		parts = append(parts, "box")
 	}
-	for _, version := range f.State.Failed {
+	for _, version := range update.OfferedHeld(f.State.Failed, f.BoxVersion, f.Installed) {
 		parts = append(parts, "release "+version+" (failed)")
 	}
 	if f.State.AppArmorFailed != "" {
