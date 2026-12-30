@@ -46,7 +46,8 @@ type Helm struct {
 	SkipHooks bool
 	// Alone says no other box command is running, so a revision still pending belongs
 	// to a run that was killed.
-	Alone bool
+	Alone    bool
+	Updating bool
 
 	leftovers error
 
@@ -151,7 +152,8 @@ type ReleaseState struct {
 	Chart Chart
 	// Values is the deployed release's configuration: the effective document the
 	// chart was rendered with, so a comparison renders what actually runs.
-	Values map[string]any
+	Values           map[string]any
+	UnfinishedUpdate string
 }
 
 // State reads the chart version, revision and status: what is running, which an
@@ -188,7 +190,28 @@ func (h *Helm) State(_ context.Context) (ReleaseState, error) {
 		// step a current box.
 		return ReleaseState{}, fmt.Errorf("release %s in %s: Helm does not record which chart version it was deployed with", h.Release, h.Namespace)
 	}
+	if state.UnfinishedUpdate, err = h.unfinishedUpdate(state.ChartVersion); err != nil {
+		return ReleaseState{}, err
+	}
 	return state, nil
+}
+
+const updateLabel = "box.s5n/update"
+
+func (h *Helm) unfinishedUpdate(installed string) (string, error) {
+	last, err := h.cfg.Releases.Last(h.Release)
+	if err != nil {
+		return "", fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
+	}
+	rel, ok := last.(*v1release.Release)
+	if !ok || rel.Info == nil || rel.Info.Status != common.StatusPendingUpgrade || rel.Chart == nil || rel.Chart.Metadata == nil {
+		return "", nil
+	}
+	version := rel.Chart.Metadata.Version
+	if rel.Labels[updateLabel] != "true" && version == installed {
+		return "", nil
+	}
+	return version, nil
 }
 
 // recordedChart is the part of a stored chart update compares against. Helm
@@ -491,6 +514,10 @@ func (h *Helm) Upgrade(ctx context.Context, chart Chart, values map[string]any) 
 		up.DisableHooks = h.SkipHooks
 		up.Timeout = timeout
 		up.Description = "box apply"
+		up.Labels = map[string]string{updateLabel: "null"}
+		if h.Updating {
+			up.Labels[updateLabel] = "true"
+		}
 		rel, err = up.RunWithContext(ctx, h.Release, chrt, values)
 		if done, ok := rel.(*v1release.Release); err == nil && ok {
 			h.leftovers = h.removeLeftovers(done.Manifest)
