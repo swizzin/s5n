@@ -1369,11 +1369,21 @@ rel["version"] += 1
 rel["info"]["status"] = "pending-upgrade"
 name = "sh.helm.release.v1.s5n.v%d" % rel["version"]
 labels = dict(newest["metadata"]["labels"], version=str(rel["version"]), status="pending-upgrade")
+labels["box.s5n/update"] = "true"
 body = base64.b64encode(base64.b64encode(gzip.compress(json.dumps(rel).encode()))).decode()
 json.dump({"apiVersion": "v1", "kind": "Secret", "type": newest["type"], "data": {"release": body},
            "metadata": {"name": name, "namespace": newest["metadata"]["namespace"], "labels": labels}}, open(sys.argv[1], "w"))
 print(name)' "$WORK/pending.json") || fail=1
   $K create -f "$WORK/pending.json" >/dev/null || fail=1
+
+  if "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
+    --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-unfinished.txt" 2>&1; then
+    echo "box apply ran while an update was unfinished"; fail=1
+  fi
+  grep -qF "the last update didn't finish. Run \`sudo box update\` first" "$WORK/apply-unfinished.txt" ||
+    { echo "the refused apply did not say why:"; cat "$WORK/apply-unfinished.txt"; fail=1; }
+  $K -n "$NS" label secret "$pending" box.s5n/update- >/dev/null || fail=1
 
   # The saved preset is one more thing apply has to do, and the conf keeps its values.
   if ! "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \

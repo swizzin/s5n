@@ -240,6 +240,7 @@ func finishRollbacks(ctx context.Context, o *applyFlags, recordPath, kubeconfig,
 	}
 	installed := *o
 	installed.chart = &chartFlags{repo: o.chart.repo, version: new(string)}
+	installed.finishing = true
 	_, err = applyRoot(ctx, &installed, recordPath, resolver, yes, out, nil)
 	return apps, err
 }

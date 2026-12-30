@@ -787,7 +787,9 @@ and `--dry-run` take no lock.
 
 A killed `box apply` or `box update` can leave an app stopped, or a Helm revision
 unfinished. The next one starts the app again, and marks that revision as failed so Helm
-can install. An app that already runs the new image is not copied again, because its
+can install. After a killed `box update`, only `box update` can finish it.
+Every other command that installs a release will refuse until then, because it could put an app back on its old version.
+An app that already runs the new image is not copied again, because its
 config is already the new version's. Once an update has finished the move, `box rollback`
 will use the copy the killed run made. `box status` lists a still-marked stopped app
 as a problem and shows `sudo box apply`. While box updates an app, `box status`
