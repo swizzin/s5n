@@ -97,6 +97,12 @@ func scaleReactor(t *testing.T, cs *k8sfake.Clientset) *[]metav1.UpdateOptions {
 		set.Spec.Replicas = &scale.Spec.Replicas
 		return true, scale, cs.Tracker().Update(gvr, set, "testbox")
 	})
+	cs.PrependReactor("patch", "statefulsets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if patch := string(action.(k8stesting.PatchAction).GetPatch()); strings.Contains(patch, "replicas") {
+			return true, nil, fmt.Errorf("patch %s takes .spec.replicas from Helm, whose next upgrade then fails with a conflict: use the scale subresource", patch)
+		}
+		return false, nil, nil
+	})
 	return updates
 }
 
@@ -240,6 +246,127 @@ func TestStartStoppedStartsOnlyWhatACopyStopped(t *testing.T) {
 		set, err := cs.AppsV1().StatefulSets("testbox").Get(ctx, app, metav1.GetOptions{})
 		if err != nil || *set.Spec.Replicas != want {
 			t.Errorf("%s = %d replicas, %v, want %d", app, *set.Spec.Replicas, err, want)
+		}
+	}
+}
+
+func TestAFailedStopNeverStartsAnAppAPersonStopped(t *testing.T) {
+	ctx := context.Background()
+	cs := k8sfake.NewClientset(appSet("sonarr", "sonarr", 1, "x:1"))
+	scaleReactor(t, cs)
+	refuse := true
+	fail := func(k8stesting.Action) (bool, runtime.Object, error) {
+		if !refuse {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewInternalError(errors.New("etcd is slow"))
+	}
+	cs.PrependReactor("update", "statefulsets", fail)
+	blips := 0
+	cs.PrependReactor("patch", "statefulsets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if !strings.Contains(string(action.(k8stesting.PatchAction).GetPatch()), "resourceVersion") || blips > 0 {
+			return false, nil, nil
+		}
+		blips++
+		return true, nil, errors.New("connection refused")
+	})
+	w := NewWorkloadsFor("testbox", "s5n", cs)
+	if err := w.StopToCopy(ctx, "sonarr"); err == nil {
+		t.Fatal("a stop the API server refused said it worked")
+	}
+	refuse = false
+	scale, err := cs.AppsV1().StatefulSets("testbox").GetScale(ctx, "sonarr", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scale.Spec.Replicas = 0
+	if _, err := cs.AppsV1().StatefulSets("testbox").UpdateScale(ctx, "sonarr", scale, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.StartStopped(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("StartStopped = %v, %v, want the app left as the person stopped it", got, err)
+	}
+}
+
+func TestAStopReadsTheAppAgainAfterAConflict(t *testing.T) {
+	ctx := context.Background()
+	cs := k8sfake.NewClientset(appSet("sonarr", "sonarr", 1, "x:1"))
+	scaleReactor(t, cs)
+	gvr := appsv1.SchemeGroupVersion.WithResource("statefulsets")
+	tries := 0
+	cs.PrependReactor("update", "statefulsets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if tries++; tries > 1 {
+			return false, nil, nil
+		}
+		obj, err := cs.Tracker().Get(gvr, "testbox", "sonarr")
+		if err != nil {
+			return true, nil, err
+		}
+		changed := obj.(*appsv1.StatefulSet).DeepCopy()
+		changed.Generation += 3
+		if err := cs.Tracker().Update(gvr, changed, "testbox"); err != nil {
+			return true, nil, err
+		}
+		return true, nil, apierrors.NewConflict(gvr.GroupResource(), "sonarr", errors.New("the object has been modified"))
+	})
+	w := NewWorkloadsFor("testbox", "s5n", cs)
+	if err := w.StopToCopy(ctx, "sonarr"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.StartStopped(ctx); err != nil || !slices.Equal(got, []string{"sonarr"}) || tries < 2 {
+		t.Fatalf("StartStopped = %v, %v after %d tries, want the app box stopped", got, err, tries)
+	}
+}
+
+func TestAStopThatWorkedButAnsweredAnErrorKeepsItsMark(t *testing.T) {
+	ctx := context.Background()
+	cs := k8sfake.NewClientset(appSet("sonarr", "sonarr", 1, "x:1"))
+	scaleReactor(t, cs)
+	gvr := appsv1.SchemeGroupVersion.WithResource("statefulsets")
+	lost := false
+	cs.PrependReactor("update", "statefulsets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if lost {
+			return false, nil, nil
+		}
+		lost = true
+		obj, err := cs.Tracker().Get(gvr, "testbox", "sonarr")
+		if err != nil {
+			return true, nil, err
+		}
+		stopped := obj.(*appsv1.StatefulSet).DeepCopy()
+		stopped.Generation++
+		stopped.Spec.Replicas = new(int32)
+		if err := cs.Tracker().Update(gvr, stopped, "testbox"); err != nil {
+			return true, nil, err
+		}
+		return true, nil, errors.New("http2: client connection lost")
+	})
+	w := NewWorkloadsFor("testbox", "s5n", cs)
+	if err := w.StopToCopy(ctx, "sonarr"); err == nil {
+		t.Fatal("a stop whose answer was lost said it worked")
+	}
+	if got, err := w.StartStopped(ctx); err != nil || !slices.Equal(got, []string{"sonarr"}) {
+		t.Fatalf("StartStopped = %v, %v, want the app box stopped", got, err)
+	}
+}
+
+func TestStoppingAStoppedAppKeepsItsMark(t *testing.T) {
+	ctx := context.Background()
+	cs := k8sfake.NewClientset(appSet("sonarr", "sonarr", 1, "x:1"), appSet("sonarr-4k", "sonarr", 0, "x:1"))
+	scaleReactor(t, cs)
+	w := NewWorkloadsFor("testbox", "s5n", cs)
+	for range 2 {
+		if err := w.StopToCopy(ctx, "sonarr"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := w.StartStopped(ctx); err != nil || !slices.Equal(got, []string{"sonarr"}) {
+		t.Fatalf("StartStopped = %v, %v, want the app box stopped twice", got, err)
+	}
+	for name, want := range map[string]int32{"sonarr": 1, "sonarr-4k": 0} {
+		set, err := cs.AppsV1().StatefulSets("testbox").Get(ctx, name, metav1.GetOptions{})
+		if err != nil || replicasOf(set) != want {
+			t.Errorf("%s = %d replicas, %v, want %d", name, replicasOf(set), err, want)
 		}
 	}
 }
