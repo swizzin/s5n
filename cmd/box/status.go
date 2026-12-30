@@ -323,6 +323,8 @@ func statusHeld(f statusFacts) string {
 
 const statusApplyCommand = "sudo box apply"
 
+const statusStoppedToCopy = "stopped: the update didn't finish"
+
 // statusAppRows lists every instance the release runs, ready ones included: the
 // image it is on, then its state, then what keeps it there. A row that is not
 // ready names the command that shows why.
@@ -338,7 +340,7 @@ func statusAppRows(f statusFacts) []say.Row {
 		case app.Updating:
 			row.Facts = []string{"updating"}
 		case app.StoppedToCopy:
-			row.Mark, row.Facts = say.MarkNeeds, []string{"stopped: the update didn't finish"}
+			row.Mark, row.Facts = say.MarkNeeds, []string{statusStoppedToCopy}
 			row.Command = statusApplyCommand
 		case app.Restoring:
 			row.Mark, row.Facts = say.MarkNeeds, []string{"stopped: the rollback didn't finish"}

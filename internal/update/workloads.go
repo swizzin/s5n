@@ -143,6 +143,22 @@ func (w *Workloads) StartStopped(ctx context.Context) ([]string, error) {
 	return sortedUnique(apps), nil
 }
 
+func (w *Workloads) LeftStopped(ctx context.Context) ([]string, error) {
+	sets, err := w.statefulSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unfinished := restoringApps(sets)
+	var apps []string
+	for i := range sets {
+		app := appOf(&sets[i])
+		if !unfinished[app] && stoppedToCopy(&sets[i]) && !stillRunning(sets[i].Annotations[stoppedByMark]) {
+			apps = append(apps, app)
+		}
+	}
+	return sortedUnique(apps), nil
+}
+
 func marks(stopped, restoring, by string) string {
 	value := func(s string) string {
 		if s == "" {
