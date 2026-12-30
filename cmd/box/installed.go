@@ -28,6 +28,25 @@ func applyRelease(ctx context.Context, opts release.Options, installed releaseRe
 	return opts, nil
 }
 
+func refuseUnfinishedUpdate(state release.ReleaseState) error {
+	if state.UnfinishedUpdate == "" {
+		return nil
+	}
+	return errors.New("the last update didn't finish. Run `sudo box update` first")
+}
+
+func checkUpdateFinished(ctx context.Context, kubeconfig, namespace string) error {
+	helm, err := newHelm(kubeconfig, namespace)
+	if err != nil {
+		return err
+	}
+	state, err := helm.State(ctx)
+	if err != nil {
+		return err
+	}
+	return refuseUnfinishedUpdate(state)
+}
+
 // keptVersion is the chart version a command that is not `box update` works
 // with: the installed one. wanted is what the run asked for, empty for the
 // newest, and any other version is a move, which update does.
@@ -103,6 +122,9 @@ func keepInstalled(ctx context.Context, cmd string, flags *chartFlags, read rele
 	}
 	state, err := read(ctx)
 	if err != nil {
+		return err
+	}
+	if err := refuseUnfinishedUpdate(state); err != nil {
 		return err
 	}
 	version, err := keptVersion(cmd, *flags.version, state)
