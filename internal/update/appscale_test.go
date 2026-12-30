@@ -350,6 +350,33 @@ func TestAStopThatWorkedButAnsweredAnErrorKeepsItsMark(t *testing.T) {
 	}
 }
 
+func TestLeftStoppedNamesOnlyWhatAKilledRunLeft(t *testing.T) {
+	ctx := context.Background()
+	cs := k8sfake.NewClientset(
+		appSet("sonarr", "sonarr", 1, "x:1"), appSet("sonarr-4k", "sonarr", 1, "x:1"),
+		appSet("radarr", "radarr", 1, "x:1"), appSet("plex", "plex", 1, "x:1"), appSet("lidarr", "lidarr", 0, "x:1"))
+	scaleReactor(t, cs)
+	w := NewWorkloadsFor("testbox", "s5n", cs)
+	for _, app := range []string{"sonarr", "radarr"} {
+		if err := w.StopToCopy(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"sonarr", "sonarr-4k"} {
+		set, err := cs.AppsV1().StatefulSets("testbox").Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.Annotations[stoppedByMark] = "boot.1.1"
+		if _, err := cs.AppsV1().StatefulSets("testbox").Update(ctx, set, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := w.LeftStopped(ctx); err != nil || !slices.Equal(got, []string{"sonarr"}) {
+		t.Fatalf("LeftStopped = %v, %v, want sonarr once, and not radarr, which a running command stopped", got, err)
+	}
+}
+
 func TestStoppingAStoppedAppKeepsItsMark(t *testing.T) {
 	ctx := context.Background()
 	cs := k8sfake.NewClientset(appSet("sonarr", "sonarr", 1, "x:1"), appSet("sonarr-4k", "sonarr", 0, "x:1"))

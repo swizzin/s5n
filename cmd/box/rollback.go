@@ -95,6 +95,7 @@ func runRollback(ctx context.Context, args []string) {
 		out.Error(err)
 		os.Exit(1)
 	}
+	defer sayLeftStopped(ctx, kc, namespace, out)
 	finished, err := finishRollbacks(ctx, o.applyFlags, bootstrap.RecordPath, kc, namespace, setup.NetResolver{}, *o.yes, out)
 	if err != nil {
 		if errors.Is(err, release.ErrCancelled) {
