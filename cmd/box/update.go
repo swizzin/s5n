@@ -461,6 +461,7 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		return err
 	}
 	if !*o.check {
+		defer sayLeftStopped(ctx, kc, namespace, out)
 		if _, err := finishRollbacks(ctx, o.applyFlags, *o.record, kc, namespace, resolver, yes, out); err != nil {
 			return err
 		}

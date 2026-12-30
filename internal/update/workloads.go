@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/snapshot"
@@ -72,12 +73,14 @@ func (w *Workloads) scale(ctx context.Context, app string, replicas int32, toCop
 		if appOf(&sets[i]) != app {
 			continue
 		}
-		if replicas == 0 {
-			mark := ""
-			if toCopy && replicasOf(&sets[i]) > 0 {
-				mark = strconv.FormatInt(sets[i].Generation+1, 10)
+		if toCopy {
+			if err := w.stopSet(ctx, sets[i].Name); err != nil {
+				return err
 			}
-			if err := w.mark(ctx, &sets[i], mark, ""); err != nil {
+			continue
+		}
+		if replicas == 0 {
+			if err := w.mark(ctx, &sets[i], "", ""); err != nil {
 				return err
 			}
 		}
@@ -140,6 +143,70 @@ func (w *Workloads) StartStopped(ctx context.Context) ([]string, error) {
 	return sortedUnique(apps), nil
 }
 
+func (w *Workloads) LeftStopped(ctx context.Context) ([]string, error) {
+	sets, err := w.statefulSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unfinished := restoringApps(sets)
+	var apps []string
+	for i := range sets {
+		app := appOf(&sets[i])
+		if !unfinished[app] && stoppedToCopy(&sets[i]) && !stillRunning(sets[i].Annotations[stoppedByMark]) {
+			apps = append(apps, app)
+		}
+	}
+	return sortedUnique(apps), nil
+}
+
+func marks(stopped, restoring, by string) string {
+	value := func(s string) string {
+		if s == "" {
+			return "null"
+		}
+		return strconv.Quote(s)
+	}
+	return fmt.Sprintf(`{%q:%s,%q:%s,%q:%s}`,
+		stoppedMark, value(stopped), restoringMark, value(restoring), stoppedByMark, value(by))
+}
+
+func (w *Workloads) stopSet(ctx context.Context, name string) error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		set, err := w.cs.AppsV1().StatefulSets(w.namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("read %s: %w", name, err)
+		}
+		if stoppedToCopy(set) {
+			return w.mark(ctx, set, set.Annotations[stoppedMark], "")
+		}
+		if replicasOf(set) == 0 {
+			return w.mark(ctx, set, "", "")
+		}
+		if err := w.mark(ctx, set, strconv.FormatInt(set.Generation+1, 10), ""); err != nil {
+			return err
+		}
+		return w.scaleSet(ctx, name, 0)
+	})
+	if err != nil {
+		w.unmarkRunning(ctx, name)
+	}
+	return err
+}
+
+func (w *Workloads) unmarkRunning(ctx context.Context, name string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = retry.OnError(retry.DefaultBackoff, func(error) bool { return true }, func() error {
+		set, err := w.cs.AppsV1().StatefulSets(w.namespace).Get(cctx, name, metav1.GetOptions{})
+		if err != nil || replicasOf(set) == 0 {
+			return err
+		}
+		patch := fmt.Sprintf(`{"metadata":{"resourceVersion":%q,"annotations":%s}}`, set.ResourceVersion, marks("", "", ""))
+		_, err = w.cs.AppsV1().StatefulSets(w.namespace).Patch(cctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{})
+		return err
+	})
+}
+
 // mark writes stoppedMark or restoringMark and removes the empty one; a set already as
 // asked is not written.
 func (w *Workloads) mark(ctx context.Context, set *appsv1.StatefulSet, stopped, restoring string) error {
@@ -150,14 +217,7 @@ func (w *Workloads) mark(ctx context.Context, set *appsv1.StatefulSet, stopped, 
 	if set.Annotations[stoppedMark] == stopped && set.Annotations[restoringMark] == restoring && set.Annotations[stoppedByMark] == by {
 		return nil
 	}
-	value := func(s string) string {
-		if s == "" {
-			return "null"
-		}
-		return strconv.Quote(s)
-	}
-	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s,%q:%s,%q:%s}}}`,
-		stoppedMark, value(stopped), restoringMark, value(restoring), stoppedByMark, value(by))
+	patch := fmt.Sprintf(`{"metadata":{"annotations":%s}}`, marks(stopped, restoring, by))
 	if _, err := w.cs.AppsV1().StatefulSets(w.namespace).Patch(ctx, set.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
 		return fmt.Errorf("mark %s: %w", set.Name, err)
 	}

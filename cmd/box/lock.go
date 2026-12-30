@@ -205,6 +205,26 @@ func resumeKilled(ctx context.Context, kubeconfig, namespace string, opts releas
 	return len(unfinished) > 0, nil
 }
 
+func sayLeftStopped(ctx context.Context, kubeconfig, namespace string, out say.Reporter) {
+	if heldLock.Alone() {
+		return
+	}
+	w, err := update.NewWorkloads(kubeconfig, namespace, release.ReleaseName)
+	if err != nil {
+		return
+	}
+	apps, err := w.LeftStopped(ctx)
+	if err != nil || len(apps) == 0 {
+		return
+	}
+	rows := make([]say.Row, 0, len(apps))
+	for _, app := range apps {
+		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: app,
+			Facts: []string{statusStoppedToCopy}, Command: statusApplyCommand})
+	}
+	out.Rows(rows)
+}
+
 func finishRollbacks(ctx context.Context, o *applyFlags, recordPath, kubeconfig, namespace string, resolver setup.Resolver, yes bool, out say.Reporter) ([]update.Unfinished, error) {
 	w, err := update.NewWorkloads(kubeconfig, namespace, release.ReleaseName)
 	if err != nil {
