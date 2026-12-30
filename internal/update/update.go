@@ -634,6 +634,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 	if opts.Retry {
+		res.Retried = newestHeld(OfferedHeld(state.Failed, u.BoxVersion, installed.ChartVersion))
 		// A held release the box already runs, or one it has moved past, is a step
 		// that ended: a passing step drops the failures at or below it.
 		if cmp, cmpErr := compareVersions(res.Retried, installed.ChartVersion); cmpErr != nil || cmp <= 0 {
@@ -952,7 +953,7 @@ func (u *Updater) target(ctx context.Context, opts Options, releases []release.P
 			return "", nil, nil, err
 		}
 	}
-	for _, bad := range state.Failed {
+	for _, bad := range OfferedHeld(state.Failed, u.BoxVersion, installed) {
 		if versionsEqual(chosen, bad) {
 			continue
 		}
@@ -1135,6 +1136,20 @@ func newestHeld(failed []string) string {
 		}
 	}
 	return newest
+}
+
+func OfferedHeld(failed []string, boxVersion, installed string) []string {
+	var held []string
+	for _, version := range failed {
+		v, err := semver.NewVersion(strings.TrimSpace(version))
+		if err != nil {
+			continue
+		}
+		if versionsEqual(version, installed) || release.OffersTo(boxVersion, v) {
+			held = append(held, version)
+		}
+	}
+	return held
 }
 
 // anyPinMoves reports a tag pin this run moves, by pinnedMove's rule: one that
