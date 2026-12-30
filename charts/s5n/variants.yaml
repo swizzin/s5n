@@ -151,8 +151,8 @@ nzbhydra2:
     # entrypoint.sh:22-23 at 9.4.0). It writes /config (its logs and database) and
     # /tmp, which every app's pod mounts as an emptyDir.
     repository: ghcr.io/home-operations/nzbhydra2
-    tag: "9.6.0"
-    digest: sha256:09e2f953ec21348f3bd9ce0617487a8eec1ce79bb28f490de4313583b5d6bf42
+    tag: "9.7.0"
+    digest: sha256:a38b1312072635a8dfdee756b30328be3931db6676aadfeec47f68814d3891a5
 
 lidarr:
   default:
