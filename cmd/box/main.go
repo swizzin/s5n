@@ -1065,6 +1065,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 		return res, err
 	}
 	opts := o.options()
+	defer sayLeftStopped(ctx, kc, namespace, out)
 	if opts.RunHooks, err = resumeKilled(ctx, kc, namespace, opts, out); err != nil {
 		return res, err
 	}
@@ -1394,6 +1395,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 			if err != nil {
 				return err
 			}
+			defer sayLeftStopped(ctx, kc, namespace, out)
 			finished, err := resumeKilled(ctx, kc, namespace, release.Options{GrantPath: req.GrantPath, ValuesPath: req.ValuesPath}, out)
 			if err != nil {
 				return err

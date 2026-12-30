@@ -104,3 +104,43 @@ func TestPresetRefusesWhileARollbackIsUnfinished(t *testing.T) {
 		t.Fatalf("preset with a finished rollback = %v", err)
 	}
 }
+
+func TestApplyNamesTheAppItLeavesStoppedWithoutTheLock(t *testing.T) {
+	const same, edited = "apps: {plex: {enabled: true}}\n", "wiring: {timeoutSeconds: 301}\napps: {plex: {enabled: true}}\n"
+	for name, tc := range map[string]struct {
+		values string
+		named  bool
+	}{
+		"nothing to change":     {values: same, named: true},
+		"the apply starts plex": {values: edited},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newApplyBox(t)
+			if err := b.apply(t, same); err != nil {
+				t.Fatalf("install: %v\n%s", err, b.out)
+			}
+			const path = "/apis/apps/v1/namespaces/testbox/statefulsets/plex"
+			b.api.mu.Lock()
+			set := b.api.objects[path]
+			set["spec"].(object)["replicas"] = 0
+			set["metadata"].(object)["labels"] = object{"app.kubernetes.io/instance": "s5n", "app.kubernetes.io/name": "plex"}
+			set["metadata"].(object)["annotations"] = object{"box.s5n/stopped-to-copy": "1", "box.s5n/stopped-by": "boot.1.1"}
+			b.api.put(path, set)
+			b.api.mu.Unlock()
+
+			if err := b.apply(t, tc.values); err != nil {
+				t.Fatalf("box apply: %v\n%s", err, b.out)
+			}
+			out := b.out.String()
+			if named := strings.Contains(out, "stopped: the update didn't finish") && strings.Contains(out, "$ sudo box apply"); named != tc.named {
+				t.Errorf("named = %v, want %v:\n%s", named, tc.named, out)
+			}
+			b.api.mu.Lock()
+			defer b.api.mu.Unlock()
+			replicas := b.api.objects[path]["spec"].(object)["replicas"]
+			if stopped := replicas == 0.0 || replicas == 0; stopped != tc.named {
+				t.Errorf("replicas = %v, and the row says stopped = %v", replicas, tc.named)
+			}
+		})
+	}
+}
