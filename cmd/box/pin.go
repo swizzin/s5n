@@ -442,6 +442,9 @@ func installedChart(ctx context.Context, charts release.ChartSource, kubeconfig 
 	if err != nil {
 		return release.Chart{}, err
 	}
+	if err := refuseUnfinishedUpdate(installed); err != nil {
+		return release.Chart{}, err
+	}
 	version, err := keptVersion("pin", *o.chart.version, installed)
 	if err != nil {
 		return release.Chart{}, err

@@ -234,6 +234,7 @@ func applierFor(charts release.ChartSource, out say.Reporter, kc string, skipHoo
 				return nil, err
 			}
 			h.SkipHooks = skipHooks
+			h.Updating = true
 			return h, nil
 		},
 		OpenSecret: func(namespace string) (release.SecretKeys, error) {

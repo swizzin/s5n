@@ -550,3 +550,46 @@ func TestAnInstallRemovesWhatAFailedOneLeft(t *testing.T) {
 		t.Errorf("deleted %v, want navidrome alone: not what is installed, kept, somebody else's or gone", kc.deleted)
 	}
 }
+
+func TestStateNamesAnUpdateThatDidNotFinish(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status common.Status
+		chart  string
+		label  string
+		want   string
+	}{
+		"a killed update":              {status: common.StatusPendingUpgrade, chart: "0.5.0", label: "true", want: "0.5.0"},
+		"one an older box started":     {status: common.StatusPendingUpgrade, chart: "0.5.0", want: "0.5.0"},
+		"a killed update of a pin":     {status: common.StatusPendingUpgrade, chart: "0.4.0", label: "true", want: "0.4.0"},
+		"a killed apply":               {status: common.StatusPendingUpgrade, chart: "0.4.0"},
+		"an update that failed":        {status: common.StatusFailed, chart: "0.5.0", label: "true"},
+		"a rollback Helm did not end":  {status: common.StatusPendingRollback, chart: "0.3.0"},
+		"nothing after the deployment": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := helmWithReleases(t)
+			storedRelease(t, h, 1, common.StatusDeployed, "0.4.0")
+			if tc.chart != "" {
+				storedRelease(t, h, 2, tc.status, tc.chart)
+			}
+			if tc.label != "" {
+				last, err := h.cfg.Releases.Last(h.Release)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rel := last.(*v1release.Release)
+				rel.Labels = map[string]string{updateLabel: tc.label}
+				if err := h.cfg.Releases.Update(rel); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state, err := h.State(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.UnfinishedUpdate != tc.want || state.ChartVersion != "0.4.0" {
+				t.Fatalf("UnfinishedUpdate = %q on %s, want %q on 0.4.0", state.UnfinishedUpdate, state.ChartVersion, tc.want)
+			}
+		})
+	}
+}

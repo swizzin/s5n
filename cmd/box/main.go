@@ -963,6 +963,7 @@ type applyFlags struct {
 	// trustNetworkPolicy is --trust-network-policy: registered on apply and migrate
 	// apply, and false on every other flow that reaches the same apply.
 	trustNetworkPolicy bool
+	finishing          bool
 }
 
 func addApplyFlags(fs *flag.FlagSet) *applyFlags {
@@ -1063,6 +1064,11 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	namespace, err := sb.Namespace()
 	if err != nil {
 		return res, err
+	}
+	if !o.finishing {
+		if err := checkUpdateFinished(ctx, kc, namespace); err != nil {
+			return res, err
+		}
 	}
 	opts := o.options()
 	defer sayLeftStopped(ctx, kc, namespace, out)

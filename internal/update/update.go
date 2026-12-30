@@ -635,6 +635,11 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	}
 	if opts.Retry {
 		res.Retried = newestHeld(OfferedHeld(state.Failed, u.BoxVersion, installed.ChartVersion))
+		if cmp, err := compareVersions(installed.UnfinishedUpdate, res.Retried); err == nil && cmp > 0 {
+			opts.Retry, res.Retried = false, ""
+		}
+	}
+	if opts.Retry {
 		// A held release the box already runs, or one it has moved past, is a step
 		// that ended: a passing step drops the failures at or below it.
 		if cmp, cmpErr := compareVersions(res.Retried, installed.ChartVersion); cmpErr != nil || cmp <= 0 {
@@ -696,7 +701,17 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		res.Skipped = skipped
 		res.Skips = skips
 	}
-	if (opts.Retry || strings.TrimSpace(opts.Apply.ChartVersion) != "") && !published(releases, target) {
+	if installed.UnfinishedUpdate != "" {
+		if cmp, err := compareVersions(installed.UnfinishedUpdate, target); err == nil && cmp > 0 {
+			if strings.TrimSpace(opts.Apply.ChartVersion) != "" {
+				return res, fmt.Errorf("%s is on %s and --chart-version names %s: box update never moves a release backwards",
+					release.ReleaseName, installed.UnfinishedUpdate, target)
+			}
+			target = installed.UnfinishedUpdate
+			res.Skipped = slices.DeleteFunc(res.Skipped, func(v string) bool { return versionsEqual(v, target) })
+		}
+	}
+	if !published(releases, target) {
 		// A target the listing leaves out -- a named prerelease, or a held release
 		// below the listing's floor -- still names its floors in its annotations.
 		chart, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: target})
@@ -796,7 +811,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if cmp >= 0 {
 		// The release has nowhere to go; a rebuilt tag still moves its app, and a
 		// step that installs the same release is how apply moves a values pin.
-		if !anyPinMoves(answers) && !res.answerPending {
+		if !anyPinMoves(answers) && !res.answerPending && installed.UnfinishedUpdate == "" {
 			// A leftover playback image hold can still clear on this release.
 			if len(res.state.Playback) == 0 {
 				res.Current = true
