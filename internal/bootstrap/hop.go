@@ -387,6 +387,9 @@ func (h K0sHop) stop(ctx context.Context) error {
 
 // start starts the unit k0s installed, which names the binary's path, not its version.
 func (h K0sHop) start(ctx context.Context) error {
+	// k0s start refuses a unit systemd calls failed, which it is after a k0s that exits with an error when stopped:
+	// https://github.com/kardianos/service/blob/v1.2.4/service_systemd_linux.go#L267
+	_, _ = h.runner()(ctx, "systemctl", "reset-failed", k0sControllerUnit)
 	out, err := h.runner()(ctx, h.binPath(), "start")
 	if err != nil {
 		return fmt.Errorf("k0s start: %v%s", err, quoteSaid(out))

@@ -30,6 +30,8 @@ type hopHost struct {
 	state           string
 	restoresNothing bool
 	staysUp         bool
+	neverReady      bool
+	failed          bool
 	oldBody         []byte
 	newBody         []byte
 	oldTag          string
@@ -116,12 +118,22 @@ func (f *hopHost) Run(_ context.Context, path string, args ...string) ([]byte, e
 			return []byte("Job for k0scontroller.service canceled"), errors.New("exit status 1")
 		}
 		return nil, nil
+	case "reset-failed":
+		f.failed = false
+		return nil, nil
 	case "start":
 		// A broken release is broken: the old binary beside it still starts, which is
 		// what makes the rollback the same command.
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
+		}
+		if f.failed {
+			return []byte("Error: service in failed state"), errors.New("exit status 1")
+		}
+		if f.neverReady && bytes.Equal(body, f.newBody) {
+			f.failed = true
+			return nil, nil
 		}
 		if f.failStart && bytes.Equal(body, f.newBody) {
 			return []byte("k0s.service: Main process exited, code=exited, status=1/FAILURE"), errors.New("exit status 1")
@@ -195,7 +207,12 @@ func k0sRestore(path string) ([]byte, error) {
 	return nil, nil
 }
 
-func (f *hopHost) Ready(context.Context) error { return nil }
+func (f *hopHost) Ready(context.Context) error {
+	if f.failed {
+		return errors.New("connection refused")
+	}
+	return nil
+}
 
 func (f *hopHost) NodeIPs(context.Context) ([]string, error) { return f.ips, nil }
 
@@ -259,7 +276,7 @@ func TestAHopMovesK0sAndKeepsTheOldBinary(t *testing.T) {
 	if _, err := os.Stat(res.Backup); err != nil {
 		t.Errorf("the hop made no archive: %v", err)
 	}
-	want := []string{"version", "backup --save-path " + f.backups, "stop", "start", "version"}
+	want := []string{"version", "backup --save-path " + f.backups, "stop", "reset-failed k0scontroller", "start", "version"}
 	if got := strings.Join(f.trace, " · "); !strings.HasPrefix(got, strings.Join(want, " · ")) {
 		t.Errorf("the hop ran %q, want it to begin %q", got, strings.Join(want, " · "))
 	}
@@ -296,6 +313,18 @@ func TestAFailedPatchHopPutsTheOldVersionBack(t *testing.T) {
 
 // A minor hop restores the archive before it starts the old binary: a newer API server
 // may have migrated what kine holds, and the old one only starts against the backup.
+func TestAHopToAK0sThatNeverGetsReadyStartsTheOldOneAgain(t *testing.T) {
+	f := newHopHost(t)
+	f.neverReady = true
+	res, err := f.hop(t, f.newTag)
+	if err == nil || !res.Restored {
+		t.Fatalf("result %+v, %v: want a failed hop that is back on %s", res, err, f.oldTag)
+	}
+	if !bytes.Equal(f.binary(t), f.oldBody) || f.failed {
+		t.Errorf("the old k0s is not running: %q", f.trace)
+	}
+}
+
 func TestAFailedMinorHopRestoresTheArchive(t *testing.T) {
 	f := newHopHost(t)
 	f.newTag, f.kubelet = "v1.38.0+k0s.0", "v1.37.2+k0s"
