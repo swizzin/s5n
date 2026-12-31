@@ -92,9 +92,16 @@
       "postUpdateOptions": ["gomodTidy"]
     },
     {
-      "description": "A Go major is a new module path -- v2 and up put it in the path -- so the bump is code to write, every import rewritten, and never a pull request: Renovate would edit go.mod's requirement and leave the imports naming the old path, and the branch would not build. The main automerge rule already excludes majors, but a closed pull request reopens on the next run, so the update is switched off instead. This rule is last, so nothing above it -- the main automerge exception in particular -- can switch it back on.",
+      "description": "A Go major is a new module path -- v2 and up put it in the path -- so the bump is code to write, every import rewritten, and never a pull request: Renovate would edit go.mod's requirement and leave the imports naming the old path, and the branch would not build. The main automerge rule already excludes majors, but a closed pull request reopens on the next run, so the update is switched off instead. No rule after this one switches it back on.",
       "matchManagers": ["gomod"],
       "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Helm's own update brings the k8s.io modules' minors: Helm requires them, and an older Helm doesn't always compile against a newer client-go. Their patches still come on their own.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["k8s.io/**"],
+      "matchUpdateTypes": ["minor"],
       "enabled": false
     },
     {
