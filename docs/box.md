@@ -758,6 +758,7 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box deluser <name>` | root | removes that user's seedbox, with the same keep rules as `uninstall` | P | planned |
 | `box allow <app\|group>` | root | lets a seedbox run an app or a catalog group; `--instance` adds an Arr's second instance | D | built |
 | `box disallow <app\|group>` | root | takes an app back, turning it off; keeps its config, `--purge` deletes it | D | built |
+| `box enable-ipv6` | root | enables IPv6 for a box installed without it, restarting every app | D | built |
 | `box install <app>` | root, user | turns an allowed app or instance on | D | built |
 | `box remove <app>` | root, user | turns an app off, keeping its config; `--purge` deletes it | D | built |
 | `box apply` | root, user | makes the seedbox match the edited values: diff, confirm, apply | D | built |
@@ -875,6 +876,11 @@ uplink, not a tunnel) and whatever a cloud gives.
   to `--node-ip` and gives k0s an IPv6 pod network and service network. It doesn't use a
   private or temporary IPv6 address, or one on another network link. IPv4 keeps working if
   the server loses its IPv6 address later.
+- **`sudo box enable-ipv6` enables IPv6 for a box installed without it (decided).** box backs up
+  k0s, adds the IPv6 networks to the host guard, then restarts k0s and every app. If that fails or
+  you press Ctrl-C, box restores the backup and stays on IPv4 only. After a power cut, `box status`
+  says the setup was interrupted, and the same command finishes it. There is no command to go
+  back to IPv4 only.
 - **A server with only IPv6 stops the install.** GitHub and ghcr.io have no IPv6 addresses.
 - **On a cluster box didn't install,** a node address on a tunnel this host holds is one
   warning line. box doesn't change that cluster.

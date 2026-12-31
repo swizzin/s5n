@@ -23,6 +23,7 @@ Day to day:
 Root only:
   allow       let this box run an app or a group, assigning its ports
   disallow    take an app or a group back, turning it off
+  enable-ipv6 enable IPv6 for a box installed without it
 
 Moving in:
   migrate     migrate a seedbox from Kubernetes or swizzin to s5n

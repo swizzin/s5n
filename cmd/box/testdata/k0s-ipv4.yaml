@@ -1,0 +1,20 @@
+# Written by box when it installed k0s. The API address is pinned to the
+# uplink so it is not whatever address the kernel lists first; the node's
+# own address is pinned with --kubelet-extra-args=--node-ip. The two networks
+# are here so the host's firewall rule trusts what the cluster uses.
+apiVersion: k0s.k0sproject.io/v1beta1
+kind: ClusterConfig
+metadata:
+  name: k0s
+spec:
+  api:
+    address: 192.0.2.10
+  network:
+    podCIDR: 10.244.0.0/16
+    serviceCIDR: 10.96.0.0/12
+    kuberouter:
+      # box scrapes no kube-router metrics, and it listens on :8080 otherwise.
+      metricsPort: 0
+    kubeProxy:
+      # box scrapes no kube-proxy metrics, and it listens on every address otherwise.
+      metricsBindAddress: 127.0.0.1:10249

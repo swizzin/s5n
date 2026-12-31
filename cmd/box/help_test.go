@@ -49,6 +49,7 @@ func runHelp(t *testing.T, args string) (string, string, int) {
 var helpPages = map[string]helpPage{
 	"bootstrap":        bootstrapHelp,
 	"configure":        configureHelp,
+	"enable-ipv6":      enableIPv6Help,
 	"apply":            applyHelp,
 	"update":           updateHelp,
 	"status":           statusHelp,
@@ -100,6 +101,7 @@ var helpScreens = []struct{ args, file string }{
 	{"help", "box.txt"},
 	{"bootstrap -h", "bootstrap.txt"},
 	{"configure -h", "configure.txt"},
+	{"enable-ipv6 -h", "enable-ipv6.txt"},
 	{"apply -h", "apply.txt"},
 	{"update -h", "update.txt"},
 	{"status -h", "status.txt"},

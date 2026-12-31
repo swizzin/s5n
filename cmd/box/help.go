@@ -234,6 +234,19 @@ var (
 		docs: "/start/install/",
 	}
 
+	enableIPv6Help = helpPage{
+		summary: "Enable IPv6 for a box that was installed without it. Every app will restart.",
+		usage:   []string{"sudo box enable-ipv6 [flags]"},
+		groups: []helpGroup{
+			{"Options", []string{"yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "record"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box enable-ipv6", "show this server's IPv6 address, ask, and enable IPv6"},
+		},
+		docs: "/start/requirements/",
+	}
+
 	configureHelp = helpPage{
 		summary: "Ask the seedbox's questions, write the grant and values file, then apply. Current answers are filled in.",
 		usage:   []string{"sudo box configure [flags]"},
@@ -539,6 +552,7 @@ Day to day:
 Root only:
   allow       let this box run an app or a group, assigning its ports
   disallow    take an app or a group back, turning it off
+  enable-ipv6 enable IPv6 for a box installed without it
 
 Moving in:
   migrate     migrate a seedbox from Kubernetes or swizzin to s5n

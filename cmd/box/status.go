@@ -53,6 +53,7 @@ type statusFacts struct {
 	// reads: the revision, its status and the command that clears it.
 	Failed     *say.Subject
 	Unfinished release.Unfinished
+	IPv6       bootstrap.IPv6Setup
 	// State is update.json: last step, last check and failures.
 	State update.State
 	// Timer is `update.timer`; TimerInstalled says the unit is here.
@@ -128,7 +129,7 @@ func statusScreen(f statusFacts, out *say.Plain) {
 			Mark: say.MarkNeeds, Name: f.Name, Facts: []string{f.Unfinished.Fact()}, Command: statusFinishCommand(f),
 		}}, seedbox...)
 	}
-	out.Rows(seedbox)
+	out.Rows(append(statusIPv6Rows(f), seedbox...))
 }
 
 func statusFinishCommand(f statusFacts) string {
@@ -160,6 +161,9 @@ func statusProblemCount(f statusFacts) int {
 		n++
 	}
 	if f.Unfinished.Command != "" {
+		n++
+	}
+	if f.IPv6 == bootstrap.IPv6SetupInterrupted {
 		n++
 	}
 	if f.AppsReason == "" {
@@ -924,6 +928,7 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	if _, found, _ := hostguard.ReadCannotFilter(guardStatePath()); found {
 		facts.GuardCannot = true
 	}
+	facts.IPv6 = bootstrap.ReadIPv6Setup(bootstrap.IPv6SetupPath(*o.record))
 	facts.Pins = valuePins(sb)
 	facts.Granted = switchedOnApps(sb)
 	if _, err := os.Stat(unitDir + string(os.PathSeparator) + hostconf.TimerFile); err == nil {

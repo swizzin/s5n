@@ -1,0 +1,29 @@
+Enable IPv6 for a box that was installed without it. Every app will restart.
+
+Usage:
+  sudo box enable-ipv6 [flags]
+
+Options:
+  --yes
+        do not ask
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --chart-version <version>
+        the chart release to install (default: the installed one, else the
+        newest this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # show this server's IPv6 address, ask, and enable IPv6
+  sudo box enable-ipv6
+
+Docs: https://s5n.swizzin.ltd/start/requirements/

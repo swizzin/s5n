@@ -14,6 +14,8 @@ description: What s5n assumes about the server it runs on.
 - If your server also has a public IPv6 address when box installs the cluster, your apps and torrents use
   both. To open your box over IPv6, add an `AAAA` record beside each `A` record. If the address
   changes later, update the records and run `sudo box bootstrap`.
+- If your server got its IPv6 address after you installed box, run `sudo box enable-ipv6`. Every app will
+  restart, and your box will be down for a few minutes.
 - Runs wherever `k0s`, `k3s` or `kubeadm` runs.
 - Servers running firewalld (the Fedora family) work out of the box. When box installs the
   cluster, it opens the firewall for the cluster's networks. If you already run a cluster,

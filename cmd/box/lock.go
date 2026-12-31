@@ -64,7 +64,8 @@ var commandLocks = map[string]boxlock.Mode{
 	shellCommand: boxlock.ModeNone,
 	// The timer runs host-guard, which writes the host's packet filter and no
 	// seedbox file: there is no config root to lock.
-	hostGuardCmd: boxlock.ModeNone,
+	hostGuardCmd:  boxlock.ModeNone,
+	enableIPv6Cmd: boxlock.ModeWriter,
 }
 
 // commandLockHost is the host a command's lock is taken on: this run's euid, root's
