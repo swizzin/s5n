@@ -87,6 +87,12 @@ func (f *fakeHostCACluster) Allowed(context.Context, Access) (bool, error) {
 	return true, nil
 }
 
+func (f *fakeHostCACluster) ApplyWith(ctx context.Context, _ string, docs []map[string]any) error {
+	return f.Apply(ctx, docs)
+}
+
+func (f *fakeHostCACluster) NodeIPv6(context.Context) (string, error) { return "", nil }
+
 func (f *fakeHostCACluster) PrimaryInternalIP(context.Context) (string, error) {
 	return "192.0.2.10", nil
 }

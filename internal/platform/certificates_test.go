@@ -63,6 +63,8 @@ func (f *fakeCertCluster) Allowed(_ context.Context, a Access) (bool, error) {
 	return true, nil
 }
 
+func (f *fakeCertCluster) NodeIPv6(context.Context) (string, error) { return "", nil }
+
 func (f *fakeCertCluster) PrimaryInternalIP(context.Context) (string, error) {
 	return "192.0.2.10", nil
 }

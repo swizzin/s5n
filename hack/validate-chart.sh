@@ -1525,9 +1525,12 @@ if grep -qF 'name: deluge-daemon' <<<"$port_defaults"; then
   echo "Deluge's daemon Service renders without its switch: the desktop client's port starts closed"
   exit 1
 fi
+all_peers=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml)
 for app in qbittorrent transmission rtorrent deluge; do
   closed=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
     --set apps."$app".torrent.enabled=false)
+  grep -A12 -F "name: ${app}-peers" <<<"$all_peers" | grep -F 'ipFamilyPolicy: PreferDualStack' >/dev/null ||
+    { echo "${app}-peers takes no IPv6 peers on a dual-stack cluster"; exit 1; }
   if grep -qF "name: ${app}-peers" <<<"$closed"; then
     echo "apps.${app}.torrent.enabled=false still renders ${app}-peers"
     exit 1

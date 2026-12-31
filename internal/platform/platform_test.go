@@ -66,6 +66,8 @@ type fakeCluster struct {
 	deny          string
 	denyNamespace string
 	ip            string
+	ipv6          string
+	managers      []string
 	writes        [][]map[string]any
 	awaits        []Wait
 	allowed       []Access
@@ -102,6 +104,13 @@ func (f *fakeCluster) PrimaryInternalIP(context.Context) (string, error) {
 		return "192.0.2.10", nil
 	}
 	return f.ip, nil
+}
+
+func (f *fakeCluster) NodeIPv6(context.Context) (string, error) { return f.ipv6, nil }
+
+func (f *fakeCluster) ApplyWith(ctx context.Context, manager string, docs []map[string]any) error {
+	f.managers = append(f.managers, manager)
+	return f.Apply(ctx, docs)
 }
 
 func (f *fakeCluster) Apply(_ context.Context, docs []map[string]any) error {
@@ -158,6 +167,7 @@ type fakeProbe struct {
 	addressCalls int
 	reachCalls   int
 	reached      string
+	asked        []string
 	reachRetry   time.Duration
 	addressWaits []time.Duration
 	tr           *trace
@@ -189,6 +199,7 @@ func (f *fakeProbe) Address(_ context.Context, timeout time.Duration) (GatewayAn
 func (f *fakeProbe) Reachable(_ context.Context, address string, retry time.Duration) (int, error) {
 	f.reachCalls++
 	f.reached = address
+	f.asked = append(f.asked, address)
 	f.reachRetry = retry
 	f.tr.add("reach")
 	if f.reachErr != nil {

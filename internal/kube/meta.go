@@ -29,4 +29,6 @@ const (
 	// one host's manager another host's. The flow uses one manager per listener,
 	// hence the suffix.
 	TLSManagerPrefix = "box-tls-"
+
+	IPv6Manager = "box-ipv6"
 )

@@ -626,17 +626,22 @@ func programmed(gw *unstructured.Unstructured) (reason, status, message string) 
 	return reason, status, message
 }
 
-// firstAddress is the first address the Gateway reports: Envoy copies its proxy
-// Service's LoadBalancer addresses into status.addresses.
+// firstAddress is the first IPv4 address the Gateway reports, or else its first address: Envoy
+// copies its proxy Service's LoadBalancer addresses into status.addresses.
 func firstAddress(gw *unstructured.Unstructured) string {
 	addresses, _, _ := unstructured.NestedSlice(gw.Object, "status", "addresses")
+	first := ""
 	for _, a := range addresses {
 		entry, _ := a.(map[string]any)
-		if value, _ := entry["value"].(string); value != "" {
+		value, _ := entry["value"].(string)
+		if value != "" && !strings.Contains(value, ":") {
 			return value
 		}
+		if first == "" {
+			first = value
+		}
 	}
-	return ""
+	return first
 }
 
 // get is one HTTP attempt. Any status code is an answer.
