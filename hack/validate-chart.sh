@@ -200,8 +200,8 @@ echo "== a chart version and appVersion bump: every app pod template is byte-ide
 all_render=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
   --set gateway.host=box.example.com)
 client_rule() { # client_rule <app> <path>: one route rule, up to its backend
-  # awk stops reading at its rule; printf's broken pipe then is not a failure.
-  { printf '%s\n' "$all_render" || true; } | awk -v app="$app" -v want="value: $2" '
+  # awk stops reading at its rule, so the render is not piped: SIGPIPE would end the writer with 141.
+  awk -v app="$app" -v want="value: $2" '
     /^---$/ { buf = ""; kind = ""; name = "" }
     { buf = buf $0 "\n" }
     /^kind: / { kind = $2 }
@@ -209,7 +209,7 @@ client_rule() { # client_rule <app> <path>: one route rule, up to its backend
     { line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
     !on && name == app && line == want { on = 1; out = buf; next }
     on { out = out $0 "\n"; if (/backendRefs:/) { print out; exit } }
-  '
+  ' <<<"$all_render"
 }
 for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds \
             jfa-go:/jfa-go/invite jfa-go:/jfa-go/user/invite jfa-go:/jfa-go/lang/form \
@@ -258,7 +258,7 @@ done
 # The chart renders routes only and never a login or its access-control rules. A chart
 # user's own login still gates every path not listed as a bypass, so a login or rule
 # object here would be one a chart user did not write.
-{ printf '%s\n' "$all_render" || true; } | python3 -c '
+python3 -c '
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 bad_kinds = {"SecurityPolicy", "ExtAuth", "AuthorizationPolicy", "AuthenticationFilter"}
@@ -277,7 +277,7 @@ for d in docs:
     for key in keys(d):
         if key in bad_keys:
             sys.exit("the chart render carries %s: the chart ships no login or its rules" % key)
-' || exit 1
+' <<<"$all_render" || exit 1
 echo "== chart-only: the release renders routes, no login or access-control object"
 
 no_oidc=$(python3 -c '
@@ -324,12 +324,12 @@ echo "== open paths: only qui and autobrr are set up differently without auth.oi
 
 # jfa-go's admin page is its base without the slash, and the app answers "/jfa-go/" by
 # redirecting back to "/jfa-go": an Exact redirect on the route would be a loop.
-jfa_exact=$({ printf '%s\n' "$all_render" || true; } | awk '
+jfa_exact=$(awk '
   /^---$/ { kind = ""; name = "" }
   /^kind: / { kind = $2 }
   /^  name: / && kind == "HTTPRoute" { name = $2 }
   name == "jfa-go" && /type: Exact/ { print }
-')
+' <<<"$all_render")
 [ -z "$jfa_exact" ] ||
   { echo "jfa-go's route has an Exact redirect, and the app redirects the slash back: a loop"; exit 1; }
 echo "== client paths: the route removes every header the login forwards, portal paths remove none, and jfa-go's admin page has no redirect loop"
@@ -338,12 +338,12 @@ echo "== client paths: the route removes every header the login forwards, portal
 # XDG roots in /config and its cache in /tmp (github.com/swizzin/containers apps/jfa-go,
 # "Running it"), so the pod names no command, args or writable path of its own.
 jfa_pod() { # jfa_pod: the jfa-go StatefulSet from the all-apps render
-  { printf '%s\n' "$all_render" || true; } | awk '
+  awk '
     /^---$/ { on = 0; kind = ""; name = "" }
     /^kind: / { kind = $2 }
     /^  name: / && kind == "StatefulSet" { name = $2; on = (name == "jfa-go") }
     on { print }
-  '
+  ' <<<"$all_render"
 }
 jfa=$(jfa_pod | awk '/^      containers:/ { on = 1 } on { print } /^      volumes:/ { on = 0 }') # to the end: see wiring_json
 grep -q 'image: ghcr.io/swizzin/jfa-go:' <<<"$jfa" ||
