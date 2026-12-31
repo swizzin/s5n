@@ -1425,14 +1425,14 @@ print(name)' "$WORK/pending.json") || fail=1
   if "$WORK/box" shell "${shell_args[@]}" -- mkbrr version >"$WORK/shell-version.txt" 2>&1; then
     cat "$WORK/shell-version.txt"
   else
-    cat "$WORK/shell-version.txt"; fail=1; return 0
+    cat "$WORK/shell-version.txt"; shell_pod_events; fail=1; return 0
   fi
   grep -qE '[0-9]+\.[0-9]+\.[0-9]+' "$WORK/shell-version.txt" ||
     { echo "box shell -- mkbrr version printed no version:"; cat "$WORK/shell-version.txt"; fail=1; }
   if "$WORK/box" shell "${shell_args[@]}" -- sh -c 'touch /data/shell-probe' >"$WORK/shell-touch.txt" 2>&1; then
     cat "$WORK/shell-touch.txt"
   else
-    cat "$WORK/shell-touch.txt"; fail=1
+    cat "$WORK/shell-touch.txt"; shell_pod_events; fail=1
   fi
   owner=$(stat -c '%u:%g' "$DATA_PATH/shell-probe" 2>/dev/null || true)
   [ "$owner" = "${SEEDBOX_PUID}:${SEEDBOX_PGID}" ] ||
@@ -1441,13 +1441,18 @@ print(name)' "$WORK/pending.json") || fail=1
   api=$("$WORK/box" shell "${shell_args[@]}" -- curl -fsS "http://qbittorrent:${qbt_port}/api/v2/app/version" 2>"$WORK/shell-api.err" || true)
   case "$api" in
     v*) echo "  qBittorrent answered ${api} through the shell" ;;
-    *) echo "box shell reached no qBittorrent API: '${api}'"; cat "$WORK/shell-api.err" 2>/dev/null || true; fail=1 ;;
+    *) echo "box shell reached no qBittorrent API: '${api}'"; cat "$WORK/shell-api.err" 2>/dev/null || true; shell_pod_events; fail=1 ;;
   esac
   left=$($K -n "$NS" get pods -l s5n.io/role=shell --no-headers 2>/dev/null | grep -c . || true)
   [ "$left" = 0 ] ||
     { echo "${left} shell pods are still in ${NS}:"; $K -n "$NS" get pods -l s5n.io/role=shell; fail=1; }
 
   return 0
+}
+
+shell_pod_events() {
+  echo "the shell pods' events:"
+  $K -n "$NS" get events --sort-by=.lastTimestamp 2>&1 | grep -E 'pod/box-shell-|[Ee]rror' || echo "  none"
 }
 
 # box_preset <y|n> <transcript> <preset|--undo>: the command on a terminal of its own, with the answer typed.
