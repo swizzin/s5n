@@ -128,14 +128,14 @@ func (h K0sHop) Hop(ctx context.Context, pins release.Versions) (K0sHopResult, e
 		_ = os.Remove(staged) //nolint:forbidigo // /usr/local/bin is root's 0755, and the staged k0s lands there
 		return res, err
 	}
-	if err := h.swap(ctx, staged, rel.Version, want); err != nil {
+	if moved, err := h.swap(ctx, staged, rel.Version, want); err != nil {
 		restore := ""
-		if running.Minor() < pinned.Minor() {
+		if moved && running.Minor() < pinned.Minor() {
 			// A minor's API server may have migrated what kine holds, so the old binary
 			// only starts against the archive; a patch shares the schema.
 			restore = backup
 		}
-		if backErr := h.putBack(ctx, staged, from, restore, want); backErr != nil {
+		if backErr := h.putBack(context.WithoutCancel(ctx), staged, from, restore, moved, want); backErr != nil {
 			return res, fmt.Errorf("k0s %s did not come up (%v), and %s did not come back either: %v", rel.Version, err, from, backErr)
 		}
 		res.Restored = true
@@ -147,45 +147,48 @@ func (h K0sHop) Hop(ctx context.Context, pins release.Versions) (K0sHopResult, e
 
 // swap is the move itself: the controller stops, the old binary becomes k0s.previous,
 // the staged one takes its path, and systemd starts the unit that names that path.
-func (h K0sHop) swap(ctx context.Context, staged, to string, want []string) error {
+func (h K0sHop) swap(ctx context.Context, staged, to string, want []string) (moved bool, err error) {
 	if err := h.stop(ctx); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Rename(h.binPath(), h.previousPath()); err != nil { //nolint:forbidigo // /usr/local/bin is root's 0755, and the k0s binary lands there
-		return fmt.Errorf("keep %s as %s: %w", h.binPath(), h.previousPath(), err)
+		return false, fmt.Errorf("keep %s as %s: %w", h.binPath(), h.previousPath(), err)
 	}
 	if err := os.Rename(staged, h.binPath()); err != nil { //nolint:forbidigo // /usr/local/bin is root's 0755, and the k0s binary lands there
-		return fmt.Errorf("put k0s %s at %s: %w", to, h.binPath(), err)
+		return true, fmt.Errorf("put k0s %s at %s: %w", to, h.binPath(), err)
 	}
 	if err := h.start(ctx); err != nil {
-		return err
+		return true, err
 	}
 	if err := h.waitReady(ctx); err != nil {
-		return err
+		return true, err
 	}
 	if err := h.checkNodeIPs(ctx, want); err != nil {
-		return err
+		return true, err
 	}
 	// The binary's own answer is the proof the hop moved it: systemd restarted a unit
 	// whose path did not change.
 	got, err := h.version(ctx)
 	if err != nil {
-		return err
+		return true, err
 	}
 	if got != to {
-		return fmt.Errorf("%s reports k0s %s, not %s", h.binPath(), got, to)
+		return true, fmt.Errorf("%s reports k0s %s, not %s", h.binPath(), got, to)
 	}
-	return nil
+	return true, nil
 }
 
 // putBack is the rollback: k0s down, the previous binary at its path, the archive
 // restored when the hop crossed a minor, k0s up, and the version it reports checked
 // against the one it should be.
-func (h K0sHop) putBack(ctx context.Context, staged, from, archive string, want []string) error {
-	// A controller that never started is already stopped, and `k0s stop` says so.
-	_ = h.stop(ctx)
-	if err := os.Rename(h.previousPath(), h.binPath()); err != nil { //nolint:forbidigo // /usr/local/bin is root's 0755, and the k0s binary lands there
-		return fmt.Errorf("put %s back at %s: %w", from, h.binPath(), err)
+func (h K0sHop) putBack(ctx context.Context, staged, from, archive string, moved bool, want []string) error {
+	if out, err := h.runner()(ctx, "systemctl", "stop", k0sControllerUnit); err != nil {
+		return fmt.Errorf("systemctl stop %s: %v%s", k0sControllerUnit, err, quoteSaid(out))
+	}
+	if moved {
+		if err := os.Rename(h.previousPath(), h.binPath()); err != nil { //nolint:forbidigo // /usr/local/bin is root's 0755, and the k0s binary lands there
+			return fmt.Errorf("put %s back at %s: %w", from, h.binPath(), err)
+		}
 	}
 	_ = os.Remove(staged) //nolint:forbidigo // /usr/local/bin is root's 0755, and the staged k0s lands there
 	if archive != "" {
@@ -216,11 +219,19 @@ func (h K0sHop) putBack(ctx context.Context, staged, from, archive string, want 
 // k0s.yaml it recovered into the working directory unless --config-out names a path
 // (:60, :95-105), so box names one under its backups.
 func (h K0sHop) restore(ctx context.Context, archive string) error {
+	dir := h.installer().stateDir()
+	_, missing := os.Stat(filepath.Join(dir, k0sDatabase))
+	if err := clearK0sState(dir); err != nil {
+		return fmt.Errorf("clear what the new k0s wrote: %w", err)
+	}
 	out, err := h.runner()(ctx, h.binPath(), "restore", archive, "--config-out", strings.TrimSuffix(archive, ".tar.gz")+"-restored.yaml")
 	if err != nil {
 		return fmt.Errorf("k0s restore %s: %v%s", archive, err, quoteSaid(out))
 	}
-	return nil
+	if missing != nil {
+		return nil
+	}
+	return k0sDatabaseRestored(dir, archive)
 }
 
 // backup makes the archive a rollback needs, and leaves the last k0sBackupsKept: a
@@ -250,7 +261,11 @@ func (h K0sHop) backup(ctx context.Context) (string, error) {
 		// k0s printed success and left nothing: a hop with no way back.
 		return "", fmt.Errorf("k0s backup wrote no archive to %s", dir)
 	}
-	return kept[len(kept)-1], nil
+	made := kept[len(kept)-1]
+	if err := nameK0sStorage(made); err != nil {
+		return "", err
+	}
+	return made, nil
 }
 
 // trimBackups leaves the newest archives and returns them oldest first. k0s names each
