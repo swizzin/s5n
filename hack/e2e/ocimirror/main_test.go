@@ -7,12 +7,17 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/swizzin/s5n/internal/fetch"
 )
 
 // fakeRegistry is the subset of an OCI distribution registry the mirror uses:
@@ -203,7 +208,7 @@ func TestMirrorPreservesChartManifestDigest(t *testing.T) {
 		"oci://" + host + "/src",
 		"oci://" + host + "/dst",
 		"0.8.32",
-	}, &out); err != nil {
+	}, &out, fetch.Policy{}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	if got := reg.tagDigest("dst", "0.8.32"); got != digest {
@@ -232,14 +237,88 @@ func TestMirrorReportsMissingSourceTag(t *testing.T) {
 		"oci://" + host + "/src",
 		"oci://" + host + "/dst",
 		"9.9.9",
-	}, io.Discard)
+	}, io.Discard, fetch.Policy{Sleep: func(context.Context, time.Duration) error {
+		t.Error("a missing tag was retried")
+		return nil
+	}})
 	if err == nil || !strings.Contains(err.Error(), "9.9.9: resolve source") {
 		t.Fatalf("run(missing tag) = %v, want source resolve error naming the tag", err)
 	}
 }
 
 func TestMirrorUsage(t *testing.T) {
-	if err := run(context.Background(), []string{"src", "dst"}, io.Discard); err == nil {
+	if err := run(context.Background(), []string{"src", "dst"}, io.Discard, fetch.Policy{}); err == nil {
 		t.Fatal("run with no tag succeeded")
+	}
+}
+
+func TestMirrorRetriesADroppedDownload(t *testing.T) {
+	config := []byte(`{"name":"s5n","version":"0.8.32"}`)
+	layer := bytes.Repeat([]byte("chart archive bytes "), 4096)
+	drop := func(w http.ResponseWriter) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
+			t.Errorf("linger: %v", err)
+		}
+		_ = conn.Close()
+	}
+	for _, tc := range []struct {
+		name     string
+		fail     func(w http.ResponseWriter, body []byte)
+		failures int
+		wantErr  string
+	}{
+		{"reset before the answer", func(w http.ResponseWriter, _ []byte) { drop(w) }, 3, ""},
+		{"reset halfway through", func(w http.ResponseWriter, body []byte) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = w.Write(body[:len(body)/2])
+			_ = http.NewResponseController(w).Flush()
+			drop(w)
+		}, 1, ""},
+		{"502", func(w http.ResponseWriter, _ []byte) { http.Error(w, "bad gateway", http.StatusBadGateway) }, 1, ""},
+		{"403", func(w http.ResponseWriter, _ []byte) { http.Error(w, "no", http.StatusForbidden) }, 1, "403"},
+		{"502 every time", func(w http.ResponseWriter, _ []byte) { http.Error(w, "bad gateway", http.StatusBadGateway) }, 99, "after 4 attempts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := newFakeRegistry()
+			configDigest, layerDigest := digestOf(config), digestOf(layer)
+			digest := reg.putManifest("src", "0.8.32", []byte(fmt.Sprintf(
+				`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.cncf.helm.config.v1+json","digest":%q,"size":%d},"layers":[{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip","digest":%q,"size":%d}]}`,
+				configDigest, len(config), layerDigest, len(layer))))
+			reg.putBlob("src", configDigest, config)
+			reg.putBlob("src", layerDigest, layer)
+
+			var tries atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v2/src/blobs/"+layerDigest && int(tries.Add(1)) <= tc.failures {
+					tc.fail(w, layer)
+					return
+				}
+				reg.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			host := strings.TrimPrefix(srv.URL, "http://")
+			err := run(context.Background(), []string{"oci://" + host + "/src", "oci://" + host + "/dst", "0.8.32"},
+				io.Discard, fetch.Policy{Sleep: func(context.Context, time.Duration) error { return nil }})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("run = %v, want an error with %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if got := reg.tagDigest("dst", "0.8.32"); got != digest {
+				t.Fatalf("destination tag digest = %s, want %s", got, digest)
+			}
+			if got := reg.blob("dst", layerDigest); !bytes.Equal(got, layer) {
+				t.Fatalf("destination layer has %d bytes, want %d", len(got), len(layer))
+			}
+		})
 	}
 }
