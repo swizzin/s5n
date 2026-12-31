@@ -70,6 +70,7 @@ table inet host-firewall {
 
 		# Pods reach the API server, the kubelet and DNS on the host.
 		ip saddr 10.244.0.0/16 accept
+		ip6 saddr fd5a:5a5a::/108 accept
 
 		ip protocol icmp accept
 		meta l4proto ipv6-icmp accept
@@ -110,7 +111,7 @@ sudo systemctl enable --now host-firewall.service
 - **Don't put it in `/etc/nftables.conf`.** That file starts with `flush ruleset`, which
   deletes the cluster's tables and the host guard along with yours. The table above only
   replaces itself.
-- **`10.244.0.0/16` is the pod network box installs.** If box didn't install your
+- **`10.244.0.0/16` and `fd5a:5a5a::/108` are the pod networks box installs.** If box didn't install your
   cluster, use your own:
 
   ```sh

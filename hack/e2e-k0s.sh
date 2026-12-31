@@ -1213,11 +1213,15 @@ if [ "$DUAL" = 1 ]; then
   seen=$(nsenter -t "$qbt_pid" -n curl -s -m 5 "http://[${PEER6}]:7000/" || true)
   [ "$seen" = 2001:db8:2::1 ] ||
     { echo "the peer saw qBittorrent's pod as '${seen}', want this runner's 2001:db8:2::1"; fail=1; }
+  peer_port=$(k -n "$NS" get svc qbittorrent-peers -o jsonpath='{.spec.ports[0].nodePort}')
+  ip netns exec peer python3 -c 'import socket, sys
+socket.create_connection((sys.argv[1], int(sys.argv[2])), 5)' "$ADDRESS6" "$peer_port" ||
+    { echo "a peer could not connect to qBittorrent at [${ADDRESS6}]:${peer_port}"; fail=1; }
 fi
 
 # ---- the box a person reaches -------------------------------------------------
 log "the login and an app route over the box's address"
-gw=$(k -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[0].value}' 2>/dev/null || true)
+gw=$(k -n s5n-gateway get gateway s5n -o jsonpath='{range .status.addresses[*]}{.value}{"\n"}{end}' 2>/dev/null | sed '/:/d;q' || true)
 [ -n "$gw" ] || fatal "the Gateway reports no address"
 echo "  ${DOMAIN} is ${ADDRESS} in /etc/hosts; the Gateway serves ${gw}"
 k -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' 2>/dev/null |
@@ -1259,6 +1263,34 @@ if [ "$code" != 200 ] ||
 sys.exit(0 if json.load(open(sys.argv[1])).get("status") == "OK" else 1)' "$WORK/firstfactor.json" 2>/dev/null; then
   echo "the login refused the box's own account"
   fail=1
+fi
+
+if [ "$DUAL" = 1 ]; then
+  # front6 <address> asks the peer outside the box for an app page at that address.
+  front6() {
+    ip netns exec peer curl -sS --max-time 10 --resolve "${DOMAIN}:443:[$1]" --cacert "$WORK/root-ca.pem" \
+      -o /dev/null -w '%{http_code}' "https://${DOMAIN}/sonarr/" 2>&1 || true
+  }
+  log "the login over IPv6, then again after the server's address changes"
+  code=$(front6 "$ADDRESS6")
+  [ "$code" = 302 ] || { echo "at ${ADDRESS6} an app page answers '${code}', want 302"; fail=1; }
+  moved=2001:db8:1::99
+  ip -6 addr add "$moved/64" dev "$uplink" nodad
+  ip -6 addr del "$ADDRESS6/64" dev "$uplink"
+  ip -6 route replace default dev "$uplink"
+  code=$(front6 "$moved")
+  [ "$code" != 302 ] || { echo "${moved} answers before box bootstrap, so this proves nothing"; fail=1; }
+  moved_started=$SECONDS
+  "$BOX" bootstrap --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" >"$WORK/moved.txt" 2>&1 ||
+    { echo "box bootstrap failed after the address changed:"; tail -n 20 "$WORK/moved.txt"; fail=1; }
+  echo "  box bootstrap took $((SECONDS - moved_started))s"
+  grep -F "this host's IPv6 address is ${moved} now" "$(boxlog bootstrap)" ||
+    { echo "box bootstrap did not see the new address"; fail=1; }
+  code=$(front6 "$moved")
+  [ "$code" = 302 ] || { echo "at the new address ${moved} an app page answers '${code}', want 302"; fail=1; }
+  code=$(curl_gw -o /dev/null -w '%{http_code}' "https://${DOMAIN}/sonarr/" || true)
+  [ "$code" = 302 ] || { echo "over IPv4 an app page answers '${code}' after the IPv6 change, want 302"; fail=1; }
+  echo "  302 at ${ADDRESS6}, at ${moved} and over IPv4"
 fi
 
 log "box status"

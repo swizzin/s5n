@@ -1025,7 +1025,7 @@ there, so such a host configures anew.
 **What bootstrap installs (decided).** It applies only the platform components the
 decision says are missing: Envoy Gateway from its OCI chart (the chart ships the Gateway
 API CRDs at the channel the controller is built against), MetalLB in L2 mode with a
-single `/32` pool at the node's primary address, the `GatewayClass` and `Gateway` the
+pool of the node's own IPv4 address, and its IPv6 one on a dual-stack cluster, the `GatewayClass` and `Gateway` the
 chart's HTTPRoutes attach to, and the admission policy that enforces the grant. Charts
 are fetched at run time at the versions the chart release pins (see "The platform
 layer"), so bootstrap pulls the release before it installs anything; the manifests box
@@ -1056,6 +1056,11 @@ external mode MetalLB is never installed and the Gateway must pass the same chec
 Managed mode installs MetalLB without waiting to see, and so does auto mode on a cluster
 box has just installed: k0s hands out no addresses, so the question could only answer no.
 The record keeps auto, so later runs ask the Gateway as usual.
+
+**The Gateway takes IPv6 on a dual-stack cluster (decided).** box does this when it installed both
+MetalLB and Envoy Gateway. It adds the server's IPv6 address to the pool first, then tells
+Envoy to listen on both. If the server's IPv6 address changes, `sudo box bootstrap` updates the pool.
+Torrent peer ports take IPv6 peers too. You add the `AAAA` record yourself.
 
 **Envoy Gateway is the only Gateway implementation (decided).** box checks logins at the
 edge (see "Logins"), and Gateway API has no standard auth filter yet, so box supports one

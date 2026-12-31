@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -227,10 +228,12 @@ type Cluster interface {
 	Allowed(ctx context.Context, a Access) (bool, error)
 	// PrimaryInternalIP returns the node's primary InternalIP.
 	PrimaryInternalIP(ctx context.Context) (string, error)
+	NodeIPv6(ctx context.Context) (string, error)
 	// Get reads one object; a missing one is (nil, false, nil), which is an answer.
 	Get(ctx context.Context, group, version, kind, namespace, name string) (map[string]any, bool, error)
 	// Apply server-side-applies the documents with field manager box.
 	Apply(ctx context.Context, docs []map[string]any) error
+	ApplyWith(ctx context.Context, manager string, docs []map[string]any) error
 	// Await blocks until the object is ready or the bound expires.
 	Await(ctx context.Context, w Wait) error
 	// CertificateReady answers the Ready condition with cert-manager's reason; bootstrap
@@ -289,6 +292,7 @@ type Decision struct {
 	// HostGuard writes and proves the table; nil is a run that may not touch the
 	// host's packet filter.
 	HostGuard HostGuard
+	Net       bootstrap.Net
 	// ACMEServer points s5n-letsencrypt elsewhere; empty in every real run, it exists for
 	// the e2e's Pebble.
 	ACMEServer string
@@ -575,9 +579,20 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 			}
 			answered = answer.Address
 		case StepReachable:
+			ipv6, err := d.gatewayIPv6(ctx, cl)
+			if err != nil {
+				run.fail(err)
+				return res, err
+			}
 			address, err := d.reachable(ctx)
 			if err != nil {
 				return res, err
+			}
+			if ipv6 != "" {
+				d.reachableIPv6(ctx, ipv6)
+				if address, err = d.reachable(ctx); err != nil {
+					return res, err
+				}
 			}
 			res.Verified = append(res.Verified, "Gateway "+address)
 			// The address is the one fact worth keeping: what the person types.
@@ -987,11 +1002,19 @@ func (d *Decision) retryApply(ctx context.Context, cl Cluster, docs []map[string
 func (d *Decision) applyPool(ctx context.Context, cl Cluster) error {
 	r := d.report()
 	r.Detail("applying the MetalLB address pool")
-	ip, err := cl.PrimaryInternalIP(ctx)
+	addresses, err := d.nodeAddresses(ctx, cl)
 	if err != nil {
 		return fmt.Errorf("MetalLB address pool: %w", err)
 	}
-	docs, err := ParseManifests(poolManifest(ip))
+	prefixes := hostPrefixes(addresses)
+	if len(addresses) == 1 {
+		kept, err := poolIPv6(ctx, cl)
+		if err != nil {
+			return fmt.Errorf("MetalLB address pool: %w", err)
+		}
+		prefixes = append(prefixes, kept...)
+	}
+	docs, err := poolObjects(prefixes)
 	if err != nil {
 		return fmt.Errorf("MetalLB address pool: %w", err)
 	}
@@ -1005,8 +1028,96 @@ func (d *Decision) applyPool(ctx context.Context, cl Cluster) error {
 		}
 		return fmt.Errorf("MetalLB refused its address pool for %s: %w (the chart is installed; fix the cause and run `box bootstrap` again)", wait, err)
 	}
-	r.Detail(fmt.Sprintf("applied IPAddressPool %s (%s/32) and L2Advertisement %s", MetalLBPoolName, ip, MetalLBL2Name))
+	r.Detail(fmt.Sprintf("applied IPAddressPool %s (%s) and L2Advertisement %s", MetalLBPoolName, strings.Join(prefixes, ", "), MetalLBL2Name))
 	return nil
+}
+
+// MetalLB clears a RequireDualStack Service's IPv4 address too when its pool has no IPv6 one:
+// https://github.com/metallb/metallb/blob/v0.16.2/controller/service.go#L127
+func poolIPv6(ctx context.Context, cl Cluster) ([]string, error) {
+	pool, ok, err := cl.Get(ctx, "metallb.io", "v1beta1", "IPAddressPool", MetalLBNamespace, MetalLBPoolName)
+	if err != nil || !ok {
+		return nil, err
+	}
+	addresses, _, err := unstructured.NestedStringSlice(pool, "spec", "addresses")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(addresses, func(a string) bool { return !strings.Contains(a, ":") }), nil
+}
+
+func (d *Decision) nodeAddresses(ctx context.Context, cl Cluster) ([]string, error) {
+	v4, err := cl.PrimaryInternalIP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v6, err := cl.NodeIPv6(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if v6 == "" {
+		return []string{v4}, nil
+	}
+	host := d.Net
+	if host == nil {
+		host = bootstrap.LinuxNet{}
+	}
+	if _, here := host.InterfaceFor(v4); here {
+		if _, held := host.InterfaceFor(v6); !held {
+			if up, err := host.Uplink(); err == nil && up.Address6 != "" {
+				d.report().Detail(fmt.Sprintf("this host's IPv6 address is %s now, not the node's %s", up.Address6, v6))
+				v6 = up.Address6
+			}
+		}
+	}
+	return []string{v4, v6}, nil
+}
+
+func (d *Decision) gatewayIPv6(ctx context.Context, cl Cluster) (string, error) {
+	addresses, err := d.nodeAddresses(ctx, cl)
+	if err != nil {
+		return "", fmt.Errorf("the Gateway's IPv6 address: %w", err)
+	}
+	if len(addresses) < 2 {
+		return "", nil
+	}
+	for _, release := range [][2]string{{MetalLBRelease, MetalLBNamespace}, {EnvoyGatewayRelease, EnvoyGatewayNamespace}} {
+		_, owned, exists, err := d.Releases.Version(ctx, release[0], release[1])
+		if err != nil {
+			return "", fmt.Errorf("the Gateway's IPv6 address: %w", err)
+		}
+		if !exists || !owned {
+			d.report().Detail(release[0] + " is not box's, so the Gateway keeps its own addresses")
+			return "", nil
+		}
+	}
+	if err := d.applyPool(ctx, cl); err != nil {
+		return "", err
+	}
+	docs, err := dualStackGateway()
+	if err != nil {
+		return "", fmt.Errorf("the Gateway's IPv6 address: %w", err)
+	}
+	if err := cl.ApplyWith(ctx, kube.IPv6Manager, docs); err != nil {
+		return "", fmt.Errorf("the Gateway's IPv6 address: %w", err)
+	}
+	return addresses[1], nil
+}
+
+func (d *Decision) reachableIPv6(ctx context.Context, address string) {
+	retry := d.ProbeTimeout
+	if retry <= 0 {
+		retry = ProbeTimeout
+	}
+	p, err := d.probe()
+	if err == nil {
+		_, err = p.Reachable(ctx, address, retry)
+	}
+	if err != nil {
+		d.report().Warn(fmt.Sprintf("nothing answers on %s, so your apps only open over IPv4: %v", address, err))
+		return
+	}
+	d.report().Detail(fmt.Sprintf("the Gateway answers on [%s]:80", address))
 }
 
 func (d *Decision) applyIssuers(ctx context.Context, cl Cluster, s Step) error {
@@ -1445,6 +1556,7 @@ func preflightAccess(plan Plan) []Access {
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "gatewayclasses", What: "gateway classes"},
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "gateways", Namespace: GatewayNamespace, What: "gateways"},
 		{Verb: kube.VerbApply, Group: envoyGatewayGroup, Resource: "clienttrafficpolicies", Namespace: GatewayNamespace, What: "the edge's path policy"},
+		{Verb: kube.VerbApply, Group: envoyGatewayGroup, Resource: "envoyproxies", Namespace: GatewayNamespace, What: "the edge's addresses"},
 		{Verb: kube.VerbApply, Group: "metallb.io", Resource: "ipaddresspools", Namespace: MetalLBNamespace, What: "MetalLB address pools"},
 		{Verb: kube.VerbApply, Group: "metallb.io", Resource: "l2advertisements", Namespace: MetalLBNamespace, What: "MetalLB L2 advertisements"},
 		{Verb: kube.VerbApply, Group: "cert-manager.io", Resource: "clusterissuers", What: "cert-manager ClusterIssuers"},

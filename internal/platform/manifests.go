@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 
@@ -158,18 +159,18 @@ func issuerObjects(acmeServer string) ([]map[string]any, error) {
 	return docs, nil
 }
 
-// poolManifest is MetalLB's address pool: the node's primary InternalIP as a
-// /32, which is the docs/architecture.md decision -- one address, no extra ARP, no cloud
-// integration. The L2 advertisement is what makes the speaker answer for it.
-func poolManifest(ip string) []byte {
-	return []byte(fmt.Sprintf(`apiVersion: metallb.io/v1beta1
+// poolObjects is MetalLB's address pool: the node's own addresses, which is the
+// docs/architecture.md decision -- no extra address, no extra ARP, no cloud integration.
+// The L2 advertisement is what makes the speaker answer for them.
+func poolObjects(prefixes []string) ([]map[string]any, error) {
+	return ParseManifests([]byte(fmt.Sprintf(`apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
 metadata:
   name: %s
   namespace: %s
 spec:
   addresses:
-    - %s/32
+    - %s
 ---
 apiVersion: metallb.io/v1beta1
 kind: L2Advertisement
@@ -179,7 +180,46 @@ metadata:
 spec:
   ipAddressPools:
     - %s
-`, MetalLBPoolName, MetalLBNamespace, ip, MetalLBL2Name, MetalLBNamespace, MetalLBPoolName))
+`, MetalLBPoolName, MetalLBNamespace, strings.Join(prefixes, "\n    - "), MetalLBL2Name, MetalLBNamespace, MetalLBPoolName)))
+}
+
+func hostPrefixes(addresses []string) []string {
+	out := make([]string, len(addresses))
+	for i, a := range addresses {
+		out[i] = a + "/32"
+		if strings.Contains(a, ":") {
+			out[i] = a + "/128"
+		}
+	}
+	return out
+}
+
+// PreferDualStack leaves Envoy listening on IPv4 only:
+// https://github.com/envoyproxy/gateway/blob/v1.10.1/internal/gatewayapi/listener.go#L334
+func dualStackGateway() ([]map[string]any, error) {
+	return ParseManifests([]byte(fmt.Sprintf(`apiVersion: %[1]s/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: s5n-dual-stack
+  namespace: %[2]s
+  labels:
+    %[4]s: %[5]s
+    %[6]s: %[7]s
+spec:
+  ipFamily: DualStack
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: %[3]s
+  namespace: %[2]s
+spec:
+  infrastructure:
+    parametersRef:
+      group: %[1]s
+      kind: EnvoyProxy
+      name: s5n-dual-stack
+`, envoyGatewayGroup, GatewayNamespace, GatewayName, kube.PartOfLabel, kube.PartOf, kube.ManagedByLabel, kube.ManagedBy)))
 }
 
 // ParseManifests splits a multi-document YAML/JSON manifest into the objects

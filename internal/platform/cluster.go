@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -98,6 +100,26 @@ func (k *Kubernetes) PrimaryInternalIP(ctx context.Context) (string, error) {
 		}
 	}
 	return "", errors.New("no node reports an InternalIP address")
+}
+
+func (k *Kubernetes) NodeIPv6(ctx context.Context) (string, error) {
+	nodes, err := k.cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("list nodes: %w", err)
+	}
+	if len(nodes.Items) == 0 {
+		return "", nil
+	}
+	node := nodes.Items[0]
+	if !slices.ContainsFunc(node.Spec.PodCIDRs, func(cidr string) bool { return strings.Contains(cidr, ":") }) {
+		return "", nil
+	}
+	for _, a := range node.Status.Addresses {
+		if a.Type == corev1.NodeInternalIP && strings.Contains(a.Address, ":") {
+			return a.Address, nil
+		}
+	}
+	return "", nil
 }
 
 // Apply server-side-applies each document with field manager box.
