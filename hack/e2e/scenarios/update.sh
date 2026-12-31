@@ -21,9 +21,7 @@ RESTORED_TAG=e2e-restored
 APPLIED_TAG=e2e-applied
 EARLIER_TAG=e2e-earlier
 REFUSED=s5n-e2e-refused-image
-# busybox 1.37.0, the base of release B's sonarr image: a migration that cannot serve.
-BUSYBOX_VERSION=1.37.0
-BUSYBOX_IMAGE=${BUSYBOX_IMAGE:-busybox:${BUSYBOX_VERSION}@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec}  # renovate: datasource=docker
+BUSYBOX_IMAGE=${BUSYBOX_IMAGE:-docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec}  # renovate: datasource=docker
 # The line release A's config.xml carries (a file the catalog's snapshot globs name),
 # and what the failing image writes instead: only box's copy can hold the first and
 # none of the second.
@@ -799,7 +797,6 @@ PY
   # the node because a kind node cannot reach this host's registry.
   mkdir -p "$WORK/image"
   cat >"$WORK/image/Dockerfile" <<EOF
-# busybox ${BUSYBOX_VERSION}, the base of the image release B ships for sonarr.
 FROM ${BUSYBOX_IMAGE}
 COPY entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/bin/sh", "/entrypoint.sh"]

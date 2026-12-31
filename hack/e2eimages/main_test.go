@@ -101,7 +101,7 @@ func TestInventoryCoversPinsAndScopes(t *testing.T) {
 		"quay.io/k0sproject/kube-proxy":            2,
 		"quay.io/k0sproject/pause":                 1,
 		"docker.io/curlimages/curl":                1,
-		"docker.io/library/busybox":                2,
+		"docker.io/library/busybox":                1,
 		"ghcr.io/letsencrypt/pebble":               1,
 		"ghcr.io/nginx/nginx-gateway-fabric":       1,
 		"ghcr.io/home-operations/prowlarr":         1,
