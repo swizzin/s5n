@@ -1322,12 +1322,12 @@ systemctl daemon-reload
 # exits 1, the chart pins its sum, and box downloads it from a server of its own
 # (--k0s-release-base, a dev switch). What a person gets is the version they had: the
 # archive, the row with the log, the chart where it was, and the apps still serving.
-log "the failure hop: a k0s that downloads, verifies and never starts"
+log "the failure hop: a k0s minor that downloads, verifies and never starts, so box restores its backup"
 BROKEN_K0S=$(python3 - "$CUR_K0S" <<'PY'
 import sys
 base, _, _ = sys.argv[1].partition("+")
 nums = base.lstrip("v").split(".")
-nums[2] = str(int(nums[2]) + 1)
+nums[1:] = [str(int(nums[1]) + 1), "0"]
 print("v" + ".".join(nums) + "+k0s.0")
 PY
 )
@@ -1345,7 +1345,17 @@ case "$fixture_arch" in
 esac
 mkdir -p "$WORK/fixture/${BROKEN_K0S}"
 fixture="$WORK/fixture/${BROKEN_K0S}/k0s-${BROKEN_K0S}-${fixture_arch}"
-printf '#!/bin/sh\necho "k0s: a test fixture, and it never starts" >&2\nexit 1\n' >"$fixture"
+cat >"$fixture" <<'SH'
+#!/bin/sh
+if [ "$1" = start ]; then
+  echo broken >/var/lib/k0s/db/state.db
+  echo broken >/var/lib/k0s/db/state.db-wal
+  mkdir -p /var/lib/k0s/manifests/broken
+  echo broken >/var/lib/k0s/manifests/broken/broken.yaml
+fi
+echo "k0s: a test fixture, and it never starts" >&2
+exit 1
+SH
 chmod 755 "$fixture"
 broken_sum=$(sha256sum "$fixture" | awk '{ print $1 }')
 
@@ -1416,6 +1426,8 @@ nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
 backups=$(find /var/lib/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
 [ "${backups:-0}" -ge 1 ] ||
   { echo "a hop that failed left no archive to restore"; fail=1; }
+[ ! -e /var/lib/k0s/manifests/broken ] ||
+  { echo "the manifests a failed k0s wrote are still there"; fail=1; }
 kill "$FIXTURE_PID" >/dev/null 2>&1 || true
 FIXTURE_PID=""
 
