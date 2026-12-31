@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/kube"
+	"github.com/swizzin/s5n/internal/procid"
 	"github.com/swizzin/s5n/internal/say"
 	"helm.sh/helm/v4/pkg/action"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
@@ -154,6 +155,13 @@ type ReleaseState struct {
 	// chart was rendered with, so a comparison renders what actually runs.
 	Values           map[string]any
 	UnfinishedUpdate string
+	Unfinished       Unfinished
+}
+
+type Unfinished struct {
+	Command string
+	Running bool
+	Resume  bool
 }
 
 // State reads the chart version, revision and status: what is running, which an
@@ -190,28 +198,45 @@ func (h *Helm) State(_ context.Context) (ReleaseState, error) {
 		// step a current box.
 		return ReleaseState{}, fmt.Errorf("release %s in %s: Helm does not record which chart version it was deployed with", h.Release, h.Namespace)
 	}
-	if state.UnfinishedUpdate, err = h.unfinishedUpdate(state.ChartVersion); err != nil {
+	if state.Unfinished, state.UnfinishedUpdate, err = h.unfinished(state.ChartVersion); err != nil {
 		return ReleaseState{}, err
 	}
 	return state, nil
 }
 
-const updateLabel = "box.s5n/update"
+func (u Unfinished) Fact() string { return "box " + u.Command + " interrupted" }
 
-func (h *Helm) unfinishedUpdate(installed string) (string, error) {
+const (
+	updateLabel  = "box.s5n/update"
+	processLabel = "box.s5n/process"
+
+	CommandApply  = "apply"
+	CommandUpdate = "update"
+)
+
+func (h *Helm) unfinished(installed string) (run Unfinished, updateTo string, err error) {
 	last, err := h.cfg.Releases.Last(h.Release)
 	if err != nil {
-		return "", fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
+		return run, "", fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
 	}
 	rel, ok := last.(*v1release.Release)
 	if !ok || rel.Info == nil || rel.Info.Status != common.StatusPendingUpgrade || rel.Chart == nil || rel.Chart.Metadata == nil {
-		return "", nil
+		return run, "", nil
 	}
-	version := rel.Chart.Metadata.Version
-	if rel.Labels[updateLabel] != "true" && version == installed {
-		return "", nil
+	run = Unfinished{Command: CommandApply, Running: procid.Running(rel.Labels[processLabel])}
+	if rel.Labels[processLabel] == "" {
+		run.Running = time.Now().Before(rel.Info.LastDeployed.Add(pendingInstallAge))
 	}
-	return version, nil
+	if version := rel.Chart.Metadata.Version; rel.Labels[updateLabel] == "true" || version != installed {
+		run.Command, updateTo = CommandUpdate, version
+	}
+	run.Resume = h.mayClear(rel) && (h.Updating || run.Command == CommandApply)
+	return run, updateTo, nil
+}
+
+func (h *Helm) mayClear(rel *v1release.Release) bool {
+	by := rel.Labels[processLabel]
+	return h.Alone || rel.Info.Status == common.StatusPendingUpgrade && by != "" && !procid.Running(by)
 }
 
 // recordedChart is the part of a stored chart update compares against. Helm
@@ -400,15 +425,12 @@ func (h *Helm) refuseRunningInstall() error {
 // every upgrade after a pending one, and upgrades from the deployed one after a failed one:
 // https://github.com/helm/helm/blob/v4.3.3/pkg/action/upgrade.go#L246
 func (h *Helm) failUnfinished() error {
-	if !h.Alone {
-		return nil
-	}
 	last, err := h.cfg.Releases.Last(h.Release)
 	if err != nil {
 		return fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
 	}
 	rel, ok := last.(*v1release.Release)
-	if !ok || rel.Info == nil || !rel.Info.Status.IsPending() {
+	if !ok || rel.Info == nil || !rel.Info.Status.IsPending() || !h.mayClear(rel) {
 		return nil
 	}
 	rel.SetStatus(common.StatusFailed, "box was stopped before this finished")
@@ -514,7 +536,7 @@ func (h *Helm) Upgrade(ctx context.Context, chart Chart, values map[string]any) 
 		up.DisableHooks = h.SkipHooks
 		up.Timeout = timeout
 		up.Description = "box apply"
-		up.Labels = map[string]string{updateLabel: "null"}
+		up.Labels = map[string]string{updateLabel: "null", processLabel: procid.This()}
 		if h.Updating {
 			up.Labels[updateLabel] = "true"
 		}

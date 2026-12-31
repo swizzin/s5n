@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	"github.com/swizzin/s5n/internal/kube"
+	"github.com/swizzin/s5n/internal/procid"
 	"github.com/swizzin/s5n/internal/snapshot"
 )
 
@@ -108,6 +109,10 @@ func (w *Workloads) scaleSet(ctx context.Context, name string, replicas int32) e
 // begun has restoringMark instead: its config may be half written.
 const stoppedMark = "box.s5n/stopped-to-copy"
 
+// stoppedByMark is beside stoppedMark and names the box process that stopped the app, so
+// status can tell a copy that is running from one a killed run left (#557).
+const stoppedByMark = "box.s5n/stopped-by"
+
 func stoppedToCopy(set *appsv1.StatefulSet) bool {
 	return replicasOf(set) == 0 && set.Annotations[stoppedMark] == strconv.FormatInt(set.Generation, 10)
 }
@@ -152,7 +157,7 @@ func (w *Workloads) LeftStopped(ctx context.Context) ([]string, error) {
 	var apps []string
 	for i := range sets {
 		app := appOf(&sets[i])
-		if !unfinished[app] && stoppedToCopy(&sets[i]) && !stillRunning(sets[i].Annotations[stoppedByMark]) {
+		if !unfinished[app] && stoppedToCopy(&sets[i]) && !procid.Running(sets[i].Annotations[stoppedByMark]) {
 			apps = append(apps, app)
 		}
 	}
@@ -212,7 +217,7 @@ func (w *Workloads) unmarkRunning(ctx context.Context, name string) {
 func (w *Workloads) mark(ctx context.Context, set *appsv1.StatefulSet, stopped, restoring string) error {
 	by := ""
 	if stopped != "" || restoring != "" {
-		by = thisProcess()
+		by = procid.This()
 	}
 	if set.Annotations[stoppedMark] == stopped && set.Annotations[restoringMark] == restoring && set.Annotations[stoppedByMark] == by {
 		return nil
@@ -482,7 +487,7 @@ func (w *Workloads) Readiness(ctx context.Context, booted time.Time) (map[string
 		h := AppHealth{}
 		switch {
 		case unfinished[app]:
-			h.Reason = "its rollback didn't finish"
+			h.Reason = "rollback interrupted"
 		case n == 0:
 			// Nothing should be running: not a fault.
 			h.Ready = true
@@ -584,7 +589,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 				inst.LoginWait, inst.LoginWaiting = loginWait(pod)
 			}
 		}
-		inst.Updating = (inst.StoppedToCopy || inst.Restoring || !inst.Ready && !inst.Scaled) && stillRunning(set.Annotations[stoppedByMark])
+		inst.Updating = (inst.StoppedToCopy || inst.Restoring || !inst.Ready && !inst.Scaled) && procid.Running(set.Annotations[stoppedByMark])
 		inst.Starting = !inst.Ready && !inst.Scaled && !inst.Updating && rollingOut(set) && startingNormally(inst, pod, pods, time.Now())
 		if inst.Scaled {
 			inst.Ready = true

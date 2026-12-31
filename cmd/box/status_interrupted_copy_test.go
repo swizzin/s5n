@@ -23,8 +23,8 @@ func TestStatusReportsWorkloadBoxStoppedForCopy(t *testing.T) {
 		wantFact  string
 	}{
 		{name: "manually stopped", wantFact: "scaled to zero"},
-		{name: "box stopped for copy", mark: "9", wantCode: 1, wantFact: "stopped: the update didn't finish"},
-		{name: "box stopped for a rollback", restoring: "9 0.4.0-0.5.0-20260102T030405Z rollback", wantCode: 1, wantFact: "stopped: the rollback didn't finish"},
+		{name: "box stopped for copy", mark: "9", wantCode: 1, wantFact: "stopped: update interrupted"},
+		{name: "box stopped for a rollback", restoring: "9 0.4.0-0.5.0-20260102T030405Z rollback", wantCode: 1, wantFact: "stopped: rollback interrupted"},
 		{name: "stale rollback", restoring: "8 0.4.0-0.5.0-20260102T030405Z rollback", wantFact: "scaled to zero"},
 		{name: "stale generation", mark: "8", wantFact: "scaled to zero"},
 		{name: "future generation", mark: "10", wantFact: "scaled to zero"},

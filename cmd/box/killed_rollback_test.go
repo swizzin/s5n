@@ -95,7 +95,7 @@ func TestPresetRefusesWhileARollbackIsUnfinished(t *testing.T) {
 		}},
 	}
 	c := presetCluster{w: update.NewWorkloadsFor("testbox", "s5n", fake.NewClientset(set))}
-	if _, err := c.Workload(t.Context(), "qbittorrent"); err == nil || !strings.Contains(err.Error(), "qbittorrent's rollback didn't finish") {
+	if _, err := c.Workload(t.Context(), "qbittorrent"); err == nil || !strings.Contains(err.Error(), "qbittorrent's rollback was interrupted") {
 		t.Fatalf("preset beside an unfinished rollback = %v, want a refusal", err)
 	}
 	set.Annotations["box.s5n/restoring"] = "8 0.8.0-0.9.0-20260102T030405Z rollback"
@@ -132,7 +132,7 @@ func TestApplyNamesTheAppItLeavesStoppedWithoutTheLock(t *testing.T) {
 				t.Fatalf("box apply: %v\n%s", err, b.out)
 			}
 			out := b.out.String()
-			if named := strings.Contains(out, "stopped: the update didn't finish") && strings.Contains(out, "$ sudo box apply"); named != tc.named {
+			if named := strings.Contains(out, "stopped: update interrupted") && strings.Contains(out, "$ sudo box apply"); named != tc.named {
 				t.Errorf("named = %v, want %v:\n%s", named, tc.named, out)
 			}
 			b.api.mu.Lock()

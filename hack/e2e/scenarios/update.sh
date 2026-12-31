@@ -336,6 +336,13 @@ policy_answers() { # policy_answers <refused|allowed> <image>
   return 1
 }
 
+status_names_unfinished() { # status_names_unfinished <apply|update>
+  "$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+    --kubeconfig "$WORK/kubeconfig" >"$WORK/unfinished-status.txt" 2>&1 &&
+    { echo "box status exits 0 with an unfinished $1"; cat "$WORK/unfinished-status.txt"; return 1; }
+  { says "$WORK/unfinished-status.txt" "box $1 interrupted" && says "$WORK/unfinished-status.txt" "sudo box $1"; } ||
+    { echo "box status does not name the unfinished $1:"; cat "$WORK/unfinished-status.txt"; return 1; }
+}
 failed_pin() { # failed_pin <prowlarr repository> <digest> <tag>
   local repo=$1 digest=$2 tag=$3 built="" rebuilt uid copies
   local flags=(--chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml"
@@ -1370,20 +1377,23 @@ rel["info"]["status"] = "pending-upgrade"
 name = "sh.helm.release.v1.s5n.v%d" % rel["version"]
 labels = dict(newest["metadata"]["labels"], version=str(rel["version"]), status="pending-upgrade")
 labels["box.s5n/update"] = "true"
+labels["box.s5n/process"] = "killed"
 body = base64.b64encode(base64.b64encode(gzip.compress(json.dumps(rel).encode()))).decode()
 json.dump({"apiVersion": "v1", "kind": "Secret", "type": newest["type"], "data": {"release": body},
            "metadata": {"name": name, "namespace": newest["metadata"]["namespace"], "labels": labels}}, open(sys.argv[1], "w"))
 print(name)' "$WORK/pending.json") || fail=1
   $K create -f "$WORK/pending.json" >/dev/null || fail=1
 
+  status_names_unfinished update || fail=1
   if "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
     --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-unfinished.txt" 2>&1; then
     echo "box apply ran while an update was unfinished"; fail=1
   fi
-  grep -qF "the last update didn't finish. Run \`sudo box update\` first" "$WORK/apply-unfinished.txt" ||
+  grep -qF "box update was interrupted. Run \`sudo box update\` to finish it" "$WORK/apply-unfinished.txt" ||
     { echo "the refused apply did not say why:"; cat "$WORK/apply-unfinished.txt"; fail=1; }
   $K -n "$NS" label secret "$pending" box.s5n/update- >/dev/null || fail=1
+  status_names_unfinished apply || fail=1
 
   # The saved preset is one more thing apply has to do, and the conf keeps its values.
   if ! "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
