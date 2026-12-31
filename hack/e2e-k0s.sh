@@ -1441,11 +1441,18 @@ mkdir -p "$WORK/fixture/${BROKEN_K0S}"
 fixture="$WORK/fixture/${BROKEN_K0S}/k0s-${BROKEN_K0S}-${fixture_arch}"
 cat >"$fixture" <<'SH'
 #!/bin/sh
+if [ "$1" = controller ]; then
+  trap 'exit 1' TERM
+  touch /run/e2e-broken-k0s
+  while :; do sleep 1; done
+fi
 if [ "$1" = start ]; then
   echo broken >/var/lib/k0s/db/state.db
   echo broken >/var/lib/k0s/db/state.db-wal
   mkdir -p /var/lib/k0s/manifests/broken
   echo broken >/var/lib/k0s/manifests/broken/broken.yaml
+  systemctl start k0scontroller
+  for _ in $(seq 30); do [ -e /run/e2e-broken-k0s ] && break; sleep 1; done
 fi
 echo "k0s: a test fixture, and it never starts" >&2
 exit 1
@@ -1483,10 +1490,13 @@ sign_chart "$BROKEN_CHART" || fatal "could not sign s5n ${BROKEN_CHART}"
 
 broken_pods=$(app_pods) || fatal "could not read the app pods before the failure hop"
 broken_kubelet=$(kubelet_version)
+broken_since=$(date '+%Y-%m-%d %H:%M:%S')
 broken_code=0
 "$BOX" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
   --k0s-release-base "http://127.0.0.1:${FIXTURE_PORT}" >"$WORK/update-broken.txt" 2>&1 || broken_code=$?
 cat "$WORK/update-broken.txt"
+journalctl -u k0scontroller --since "$broken_since" --no-pager | grep -F "Failed with result 'exit-code'" >/dev/null ||
+  { echo "systemd never marked the broken k0s as failed, so this does not prove the old one starts after that"; fail=1; }
 [ "$broken_code" != 0 ] ||
   { echo "the update reported success over a k0s that never started"; fail=1; }
 grep -qF "back on ${CUR_K0S}" "$WORK/update-broken.txt" ||
