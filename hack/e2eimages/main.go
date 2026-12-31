@@ -399,19 +399,7 @@ func fixtureRefs(root string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	refs = append(refs, ngf)
-	update, err := os.ReadFile(filepath.Join(root, "hack/e2e/scenarios/update.sh"))
-	if err != nil {
-		return nil, err
-	}
-	busy := "1.37.0"
-	if m := regexp.MustCompile(`BUSYBOX_VERSION=([0-9][0-9.]*)`).FindSubmatch(update); len(m) == 2 {
-		busy = string(m[1])
-	}
-	if m := regexp.MustCompile(`busybox:\$\{BUSYBOX_VERSION\}@(sha256:[0-9a-f]{64})`).FindSubmatch(update); len(m) == 2 {
-		refs = append(refs, "busybox:"+busy+"@"+string(m[1]))
-	}
-	return refs, nil
+	return append(refs, ngf), nil
 }
 
 func ngfRef(root string) (string, error) {
