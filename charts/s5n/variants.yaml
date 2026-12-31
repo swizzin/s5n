@@ -140,8 +140,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.360"
-    digest: sha256:ee6ef43a55341bec7d9a08013c5d00091005cbdc15bde30a53ff4d81d4ee3ff8
+    tag: "0.25.388"
+    digest: sha256:98b645e0e0b10e73d458b1c0d78bc1fd3f22b2fae86db7b94ba48e086be18f31
 
 nzbhydra2:
   default:
@@ -225,7 +225,7 @@ emby:
     # that runs it and everything it writes is under /config.
     repository: ghcr.io/home-operations/emby
     tag: "4.10.3.0"
-    digest: sha256:495b218cd125a5503af8754069b55d56df6474ba7749dc5980f2beeb512ffde5
+    digest: sha256:1f68d3057d552d653776404f5c89ca87587cded8b869c33e8f07b711f83fe19c
 
 tautulli:
   default:
