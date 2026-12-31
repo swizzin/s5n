@@ -84,7 +84,7 @@ func TestApplyRefusesWhileAnUpdateIsUnfinished(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || err.Error() != "the last update didn't finish. Run `sudo box update` first" {
+			if err == nil || err.Error() != "box update was interrupted. Run `sudo box update` to finish it" {
 				t.Fatalf("apply after a killed update = %v, want a refusal", err)
 			}
 			if strings.Contains(b.out.String(), "installing") {

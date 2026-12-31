@@ -32,7 +32,7 @@ func refuseUnfinishedUpdate(state release.ReleaseState) error {
 	if state.UnfinishedUpdate == "" {
 		return nil
 	}
-	return errors.New("the last update didn't finish. Run `sudo box update` first")
+	return errors.New("box update was interrupted. Run `sudo box update` to finish it")
 }
 
 func checkUpdateFinished(ctx context.Context, kubeconfig, namespace string) error {

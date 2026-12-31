@@ -740,7 +740,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	if exists && len(res.Changes) == 0 && len(plan) == 0 && len(removals) == 0 && nsp.Exists && len(hostPlan.Hosts) == 0 && !res.Login && anchorLine == "" && !chartMoved && !hooksWait && !dirs.plan.Work() {
+	if exists && len(res.Changes) == 0 && len(plan) == 0 && len(removals) == 0 && nsp.Exists && len(hostPlan.Hosts) == 0 && !res.Login && anchorLine == "" && !chartMoved && !hooksWait && !installed.Unfinished.Resume && !dirs.plan.Work() {
 		r.Rows([]say.Row{{Mark: say.MarkNote, Name: ReleaseName, Facts: []string{"nothing to change", namespace}}})
 		return res, nil
 	}
@@ -768,6 +768,8 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		case hooksWait:
 			// Only the hook is left to run, on the deployed version.
 			r.Line(fmt.Sprintf("%s in %s · %s · hooks", ReleaseName, namespace, chart.Version))
+		case installed.Unfinished.Resume:
+			r.Line(fmt.Sprintf("%s in %s · will finish installing %s", ReleaseName, namespace, chart.Version))
 		default:
 			// Only work outside the release remains.
 			r.Line(fmt.Sprintf("%s in %s · the release is unchanged", ReleaseName, namespace))
@@ -917,7 +919,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 
 	// Only steps outside the release had work, so make no Helm revision: a
 	// certificate or login page must not churn what users roll back to.
-	if exists && len(res.Changes) == 0 && len(plan) == 0 && len(removals) == 0 && nsp.Exists && !chartMoved && !hooksWait {
+	if exists && len(res.Changes) == 0 && len(plan) == 0 && len(removals) == 0 && nsp.Exists && !chartMoved && !hooksWait && !installed.Unfinished.Resume {
 		return res, nil
 	}
 

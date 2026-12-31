@@ -169,7 +169,7 @@ func refuseUnfinished(ctx context.Context, w *update.Workloads) error {
 	if err != nil || len(apps) == 0 {
 		return err
 	}
-	return fmt.Errorf("%s's rollback didn't finish. Run `sudo box apply` first", apps[0].App)
+	return fmt.Errorf("%s's rollback was interrupted. Run `sudo box apply` first", apps[0].App)
 }
 
 func resumeKilled(ctx context.Context, kubeconfig, namespace string, opts release.Options, out say.Reporter) (finished bool, err error) {
@@ -197,7 +197,7 @@ func resumeKilled(ctx context.Context, kubeconfig, namespace string, opts releas
 		return false, err
 	}
 	for _, app := range apps {
-		rows = append(rows, say.Row{Mark: say.MarkDone, Name: app, Facts: []string{"started again: an earlier box command stopped it and didn't finish"}})
+		rows = append(rows, say.Row{Mark: say.MarkDone, Name: app, Facts: []string{"started again: an earlier box command stopped it and was interrupted"}})
 	}
 	if len(rows) > 0 {
 		out.Rows(rows)

@@ -792,7 +792,8 @@ Every other command that installs a release will refuse until then, because it c
 An app that already runs the new image is not copied again, because its
 config is already the new version's. Once an update has finished the move, `box rollback`
 will use the copy the killed run made. `box status` lists a still-marked stopped app
-as a problem and shows `sudo box apply`. While box updates an app, `box status`
+and an unfinished revision as problems, and shows the command that finishes them: `sudo box apply`, or `sudo box update`
+after a killed update. That command installs the release again even if nothing else changed. While box updates an app, `box status`
 shows it as `updating` until its new pod is ready or the update fails. That isn't a problem. An app you scaled to zero yourself stays
 an informational row. Don't run Helm by hand while box runs: box would take its
 unfinished revision for a killed one.

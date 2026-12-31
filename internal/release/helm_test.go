@@ -34,6 +34,7 @@ import (
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	restfake "k8s.io/client-go/rest/fake"
 
+	"github.com/swizzin/s5n/internal/procid"
 	"github.com/swizzin/s5n/internal/say"
 )
 
@@ -589,6 +590,88 @@ func TestStateNamesAnUpdateThatDidNotFinish(t *testing.T) {
 			}
 			if state.UnfinishedUpdate != tc.want || state.ChartVersion != "0.4.0" {
 				t.Fatalf("UnfinishedUpdate = %q on %s, want %q on 0.4.0", state.UnfinishedUpdate, state.ChartVersion, tc.want)
+			}
+		})
+	}
+}
+
+func TestStateNamesTheCommandThatDidNotFinish(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status   common.Status
+		labels   map[string]string
+		updating bool
+		age      time.Duration
+		alone    bool
+		want     Unfinished
+	}{
+		"a killed apply":                  {status: common.StatusPendingUpgrade, labels: map[string]string{processLabel: "boot.1.1"}, want: Unfinished{Command: CommandApply, Resume: true}},
+		"a killed update":                 {status: common.StatusPendingUpgrade, labels: map[string]string{updateLabel: "true", processLabel: "boot.1.1"}, want: Unfinished{Command: CommandUpdate}},
+		"a killed update, in box update":  {status: common.StatusPendingUpgrade, labels: map[string]string{updateLabel: "true", processLabel: "boot.1.1"}, updating: true, want: Unfinished{Command: CommandUpdate, Resume: true}},
+		"an apply that is still going":    {status: common.StatusPendingUpgrade, labels: map[string]string{processLabel: procid.This()}, want: Unfinished{Command: CommandApply, Running: true}},
+		"one an older box is still at":    {status: common.StatusPendingUpgrade, want: Unfinished{Command: CommandApply, Running: true}},
+		"one an older box left":           {status: common.StatusPendingUpgrade, age: 2 * time.Hour, want: Unfinished{Command: CommandApply}},
+		"one an older box left, alone":    {status: common.StatusPendingUpgrade, age: 2 * time.Hour, alone: true, want: Unfinished{Command: CommandApply, Resume: true}},
+		"an apply that failed":            {status: common.StatusFailed},
+		"a rollback Helm may still be at": {status: common.StatusPendingRollback},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := helmWithReleases(t)
+			h.Updating, h.Alone = tc.updating, tc.alone
+			storedRelease(t, h, 1, common.StatusDeployed, "0.4.0")
+			storedRelease(t, h, 2, tc.status, "0.4.0")
+			last, err := h.cfg.Releases.Last(h.Release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel := last.(*v1release.Release)
+			rel.Labels = tc.labels
+			rel.Info.LastDeployed = time.Now().Add(-tc.age)
+			if err := h.cfg.Releases.Update(rel); err != nil {
+				t.Fatal(err)
+			}
+			state, err := h.State(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Unfinished != tc.want {
+				t.Errorf("Unfinished = %+v, want %+v", state.Unfinished, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpgradeBesideAnotherRunClearsOnlyADeadOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  common.Status
+		process string
+		cleared bool
+	}{
+		"a killed apply":                         {status: common.StatusPendingUpgrade, process: "boot.1.1", cleared: true},
+		"an apply that is still going":           {status: common.StatusPendingUpgrade, process: procid.This()},
+		"a rollback with a label Helm copied":    {status: common.StatusPendingRollback, process: "boot.1.1"},
+		"an apply by a box that left no process": {status: common.StatusPendingUpgrade},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := helmWithReleases(t)
+			storedRelease(t, h, 1, common.StatusDeployed, "0.4.0")
+			storedRelease(t, h, 2, tc.status, "0.4.0")
+			last, err := h.cfg.Releases.Last(h.Release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel := last.(*v1release.Release)
+			rel.Labels = map[string]string{processLabel: tc.process}
+			if err := h.cfg.Releases.Update(rel); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.failUnfinished(); err != nil {
+				t.Fatal(err)
+			}
+			if last, err = h.cfg.Releases.Last(h.Release); err != nil {
+				t.Fatal(err)
+			}
+			if got := last.(*v1release.Release).Info.Status == common.StatusFailed; got != tc.cleared {
+				t.Errorf("cleared %v, want %v", got, tc.cleared)
 			}
 		})
 	}

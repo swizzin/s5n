@@ -1,4 +1,4 @@
-package update
+package procid
 
 import (
 	"os"
@@ -6,13 +6,9 @@ import (
 	"strings"
 )
 
-// stoppedByMark is beside stoppedMark and names the box process that stopped the app, so
-// status can tell a copy that is running from one a killed run left (#557).
-const stoppedByMark = "box.s5n/stopped-by"
-
-// processID names one process for good: this boot, its pid and its start time, field 22 of
+// Of names one process for good: this boot, its pid and its start time, field 22 of
 // https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html. Empty when it isn't running.
-func processID(pid string) string {
+func Of(pid string) string {
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return ""
@@ -28,9 +24,9 @@ func processID(pid string) string {
 	return strings.TrimSpace(string(boot)) + "." + pid + "." + fields[19]
 }
 
-func thisProcess() string { return processID(strconv.Itoa(os.Getpid())) }
+func This() string { return Of(strconv.Itoa(os.Getpid())) }
 
-func stillRunning(id string) bool {
+func Running(id string) bool {
 	parts := strings.Split(id, ".")
 	if len(parts) != 3 {
 		return false
@@ -38,5 +34,5 @@ func stillRunning(id string) bool {
 	if _, err := strconv.ParseUint(parts[1], 10, 32); err != nil {
 		return false
 	}
-	return processID(parts[1]) == id
+	return Of(parts[1]) == id
 }

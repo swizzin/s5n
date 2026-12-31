@@ -233,7 +233,7 @@ func TestAnUnfinishedRollbackIsAProblem(t *testing.T) {
 	ctx := context.Background()
 	k := newKilledRollback(t, snapshot.ByRollback, "sonarr")
 	ready, err := k.cluster.Readiness(ctx, time.Time{})
-	if err != nil || ready["sonarr"].Ready || ready["sonarr"].Reason != "its rollback didn't finish" {
+	if err != nil || ready["sonarr"].Ready || ready["sonarr"].Reason != "rollback interrupted" {
 		t.Errorf("Readiness = %+v, %v", ready, err)
 	}
 	check := func(when string, restoring, updating bool) {

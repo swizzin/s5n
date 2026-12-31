@@ -51,7 +51,8 @@ type statusFacts struct {
 	Unreachable bool
 	// Failed is the release Helm does not read as deployed, as the row a person
 	// reads: the revision, its status and the command that clears it.
-	Failed *say.Subject
+	Failed     *say.Subject
+	Unfinished release.Unfinished
 	// State is update.json: last step, last check and failures.
 	State update.State
 	// Timer is `update.timer`; TimerInstalled says the unit is here.
@@ -122,7 +123,19 @@ func statusScreen(f statusFacts, out *say.Plain) {
 			Why: f.Failed.Why, Command: f.Failed.Command,
 		}}, seedbox...)
 	}
+	if f.Unfinished.Command != "" {
+		seedbox = append([]say.Row{{
+			Mark: say.MarkNeeds, Name: f.Name, Facts: []string{f.Unfinished.Fact()}, Command: statusFinishCommand(f),
+		}}, seedbox...)
+	}
 	out.Rows(seedbox)
+}
+
+func statusFinishCommand(f statusFacts) string {
+	if f.Unfinished.Command == release.CommandUpdate {
+		return "sudo box update"
+	}
+	return statusApplyCommand
 }
 
 // statusCode is the command's answer: 0 healthy, 1 a problem listed, 2 nothing
@@ -144,6 +157,9 @@ func statusCode(f statusFacts) int {
 func statusProblemCount(f statusFacts) int {
 	n := 0
 	if f.Failed != nil {
+		n++
+	}
+	if f.Unfinished.Command != "" {
 		n++
 	}
 	if f.AppsReason == "" {
@@ -323,7 +339,7 @@ func statusHeld(f statusFacts) string {
 
 const statusApplyCommand = "sudo box apply"
 
-const statusStoppedToCopy = "stopped: the update didn't finish"
+const statusStoppedToCopy = "stopped: update interrupted"
 
 // statusAppRows lists every instance the release runs, ready ones included: the
 // image it is on, then its state, then what keeps it there. A row that is not
@@ -341,13 +357,13 @@ func statusAppRows(f statusFacts) []say.Row {
 			row.Facts = []string{"updating"}
 		case app.StoppedToCopy:
 			row.Mark, row.Facts = say.MarkNeeds, []string{statusStoppedToCopy}
-			row.Command = statusApplyCommand
+			row.Command = statusFinishCommand(f)
 		case app.Restoring:
-			row.Mark, row.Facts = say.MarkNeeds, []string{"stopped: the rollback didn't finish"}
-			row.Command = statusApplyCommand
+			row.Mark, row.Facts = say.MarkNeeds, []string{"stopped: rollback interrupted"}
+			row.Command = statusFinishCommand(f)
 		case signInPending && !app.Ready:
 			row.Mark, row.Facts = say.MarkNeeds, []string{"not ready: " + step + " is pending"}
-			row.Why, row.Command = detail, statusApplyCommand
+			row.Why, row.Command = detail, statusFinishCommand(f)
 		case app.Starting:
 			row.Facts = []string{"starting"}
 		case app.Scaled:
@@ -386,7 +402,7 @@ func statusAppRows(f statusFacts) []say.Row {
 	for _, wait := range statusWaitingApps(f) {
 		rows = append(rows, say.Row{
 			Mark: say.MarkNeeds, Name: wait.App, State: "waiting",
-			Facts: []string{wait.Step + " is pending"}, Why: wait.Detail, Command: statusApplyCommand,
+			Facts: []string{wait.Step + " is pending"}, Why: wait.Detail, Command: statusFinishCommand(f),
 		})
 	}
 	return append(rows, statusOffRows(f)...)
@@ -950,6 +966,9 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 		return facts, nil
 	}
 	facts.Installed, facts.Failed = cluster.Release.ChartVersion, cluster.Failed
+	if !cluster.Release.Unfinished.Running {
+		facts.Unfinished = cluster.Release.Unfinished
+	}
 	facts.Apps, facts.AppsReason = cluster.Apps, cluster.AppsReason
 	facts.Wiring, facts.WiringReason = cluster.Wiring, cluster.WiringReason
 	facts.RootKey = cluster.RootKey
