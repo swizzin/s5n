@@ -231,7 +231,6 @@
 "data root: %s is both %s and %s; move one tree beside the other with mv (a rename on one filesystem is instant and keeps hardlinks), then run discover again"
 "data root: %s is inside %s on another filesystem; move one tree beside the other with mv (a rename on one filesystem is instant and keeps hardlinks), then run discover again"
 "filebrowser: the plan does not settle every source path; nothing was written"
-"firewalld is running; the platform plan would add %s and %s to its trusted zone, permanently and now"
 "flood: the plan does not settle every path; nothing was written"
 "general.%s maps an Arr's path onto Bazarr's; %d %s instance(s) installed, so it is left as is. Check it in Bazarr if wired to one of them."
 "groups[%d]: %s is the group of no app; every listed group holds at least one"

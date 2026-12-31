@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -71,6 +73,7 @@ func linuxNetFixture(t *testing.T, route, route6 string, links []Link, source fu
 	return LinuxNet{
 		procRoute:  r4,
 		procRoute6: r6,
+		procInet6:  filepath.Join(dir, "if_inet6"),
 		sysNet:     dir,
 		links:      func() ([]Link, error) { return links, nil },
 		source:     source,
@@ -113,41 +116,120 @@ func TestUplinkIsTheDefaultRoutesLinkWithATailnetUp(t *testing.T) {
 	}
 }
 
-// An IPv6-only host pins its IPv6 address: the default route's family decides.
-func TestUplinkWithOnlyAnIPv6DefaultRoute(t *testing.T) {
-	links := []Link{
-		{Name: "eth0", MTU: 1500, Type: 1, Addrs: []netip.Addr{netip.MustParseAddr("2001:db8::10")}},
+func TestAnIPv6OnlyHostIsRefusedBeforeInstalling(t *testing.T) {
+	links := []Link{{Name: "eth0", MTU: 1500, Type: 1, Addrs: []netip.Addr{netip.MustParseAddr("2600:1f18::10")}}}
+	inst := &fakeInstaller{}
+	d := newDecision(&fakeSource{files: map[string][]byte{}}, &fakeProber{}, &fakeHost{}, &fakeRecords{}, inst)
+	d.Net = linuxNetFixture(t, procRouteHeaderOnly, procRoute6Fixture, links, fixedSource("2600:1f18::10"))
+	d.Pins = func(context.Context) (release.Versions, error) {
+		t.Error("box loaded the chart release before the refusal")
+		return release.Versions{}, errors.New("network is unreachable")
 	}
-	var asked string
-	n := linuxNetFixture(t, procRouteHeaderOnly, procRoute6Fixture, links,
-		func(network, _ string) (netip.Addr, error) {
-			asked = network
-			return netip.MustParseAddr("2001:db8::10"), nil
-		})
 
-	up, err := n.Uplink()
+	res, err := d.Bootstrap(context.Background(), Options{})
 	if err != nil {
-		t.Fatalf("uplink: %v", err)
+		t.Fatal(err)
 	}
-	if asked != "udp6" {
-		t.Errorf("asked the kernel for %q, want udp6: the only default route is IPv6", asked)
+	const want = "this server has no IPv4 default route. box needs IPv4 because GitHub and ghcr.io have no IPv6 addresses. Set up IPv4, then run `sudo box bootstrap` again"
+	if res.Action != ActionStop || res.Reason != want {
+		t.Fatalf("%s: %q, want the refusal %q", res.Action, res.Reason, want)
 	}
-	if up.Address != "2001:db8::10" || up.Interface != "eth0" || up.MTU != 1500 || up.Tunnel {
-		t.Fatalf("uplink = %+v, want the IPv6 address on eth0", up)
+	if len(inst.plans) != 0 {
+		t.Error("box installed k0s on a host with no IPv4")
 	}
 }
 
-// IPv4 is asked first when a host has both: one node address, dual-stack later.
-func TestUplinkPrefersIPv4WhenBothFamiliesRoute(t *testing.T) {
-	links := []Link{
-		{Name: "eth0", MTU: 1500, Type: 1, Addrs: []netip.Addr{
-			netip.MustParseAddr("192.0.2.10"),
-			netip.MustParseAddr("2001:db8::10"),
-		}},
+func TestUplinkTakesTheIPv6AddressPodsCanUse(t *testing.T) {
+	const (
+		v4     = "192.0.2.10"
+		public = "2600:1f18::10"
+		temp   = "2600:1f18::dead:beef"
+	)
+	inet6 := func(addr, flags string) string {
+		raw := netip.MustParseAddr(addr).As16()
+		return fmt.Sprintf("%x 02 40 00 %s     eth0\n", raw, flags)
 	}
-	n := linuxNetFixture(t, procRouteFixture, procRoute6Fixture, links, fixedSource("192.0.2.10"))
-	if _, err := n.Uplink(); err != nil {
-		t.Fatalf("uplink: %v", err)
+	cases := []struct {
+		name, route6, source, inet6 string
+		other                       bool
+		want                        string
+	}{
+		{name: "a public address", route6: procRoute6Fixture, source: public, inet6: inet6(public, "80"), want: public},
+		{name: "no address flags to read", route6: procRoute6Fixture, source: public, want: public},
+		{name: "no IPv6 default route", source: public},
+		{name: "a private address", route6: procRoute6Fixture, source: "fd00::10"},
+		{name: "a site-local address", route6: procRoute6Fixture, source: "fec0::10"},
+		{name: "a NAT64 address", route6: procRoute6Fixture, source: "64:ff9b::10"},
+		{name: "another link", route6: procRoute6Fixture, source: public, other: true},
+		{name: "a temporary address", route6: procRoute6Fixture, source: temp, inet6: inet6(temp, "01") + inet6(public, "00"), want: public},
+		{name: "a temporary address beside a deprecated one", route6: procRoute6Fixture, source: temp, inet6: inet6(temp, "01") + inet6(public, "20")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eth0 := Link{Name: "eth0", MTU: 1500, Type: 1, Addrs: []netip.Addr{netip.MustParseAddr(v4)}}
+			second := Link{Name: "eth1", MTU: 1500, Type: 1}
+			for _, a := range []string{public, temp, "fd00::10", "fec0::10", "64:ff9b::10"} {
+				if tc.other {
+					second.Addrs = append(second.Addrs, netip.MustParseAddr(a))
+				} else {
+					eth0.Addrs = append(eth0.Addrs, netip.MustParseAddr(a))
+				}
+			}
+			n := linuxNetFixture(t, procRouteFixture, tc.route6, []Link{eth0, second},
+				func(network, _ string) (netip.Addr, error) {
+					if network == "udp6" {
+						return netip.MustParseAddr(tc.source), nil
+					}
+					return netip.MustParseAddr(v4), nil
+				})
+			if tc.inet6 != "" {
+				if err := os.WriteFile(n.procInet6, []byte(tc.inet6), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			up, err := n.Uplink()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := (Uplink{Interface: "eth0", Address: v4, Address6: tc.want, MTU: 1500}); up != want {
+				t.Fatalf("uplink = %+v, want %+v", up, want)
+			}
+		})
+	}
+}
+
+func TestARetryReplacesBoxesOwnConfigWhenIPv6Changed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k0s.yaml")
+	one, both := k0sNodeConfig(testNodeIP), k0sDualStackConfig(testNodeIP)
+	for _, tc := range []struct {
+		left, want string
+		refused    bool
+	}{{left: one, want: both}, {left: both, want: one}, {left: both + "# mine\n", want: both, refused: true}} {
+		if err := os.WriteFile(path, []byte(tc.left), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if why := k0sConfigConflict(path, tc.want); (why != "") != tc.refused {
+			t.Errorf("conflict = %q, want refused %v for:\n%s", why, tc.refused, tc.left)
+		}
+	}
+}
+
+func TestInstallPinsBothAddressesOnADualStackHost(t *testing.T) {
+	k, stubs := testInstaller(t, testPayload)
+	plan := k0sPlan(testPins(), Uplink{Interface: "eth0", Address: testNodeIP, Address6: "2600:1f18::10", MTU: 1500})
+	plan.ConfigPath = testConfigPath(k)
+	if err := k.Install(context.Background(), plan); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if want := "--node-ip=" + testNodeIP + ",2600:1f18::10 "; len(stubs.run.calls) == 0 || !strings.Contains(stubs.run.calls[0], want) {
+		t.Errorf("ran %v, want %q", stubs.run.calls, want)
+	}
+	config, err := os.ReadFile(plan.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(config) != k0sDualStackConfig(testNodeIP) {
+		t.Errorf("config is not the dual-stack one:\n%s", config)
 	}
 }
 
@@ -172,6 +254,8 @@ func TestDefaultRouteTables(t *testing.T) {
 		{"ipv4 header only", procRouteHeaderOnly, false, false},
 		{"ipv4 default not up", "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t00000000\t0102A8C0\t0002\t0\t0\t100\t00000000\t0\t0\t0\n", false, false},
 		{"ipv4 connected route is not a default", "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n", false, false},
+		{"ipv4 unreachable default", procRouteHeaderOnly + "*\t00000000\t00000000\t0201\t0\t0\t0\t00000000\t0\t0\t0\n", false, false},
+		{"ipv4 blackhole default", procRouteHeaderOnly + "*\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0\n", false, false},
 		{"ipv6 default", procRoute6Fixture, true, true},
 		{"ipv6 default not up", "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000002     eth0\n", true, false},
 		{"ipv6 non-default destination", "20010db8000000000000000000000000 20 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000003     eth0\n", true, false},

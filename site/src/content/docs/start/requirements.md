@@ -10,6 +10,7 @@ description: What s5n assumes about the server it runs on.
 - Cloud providers (EKS, GKE and the like) are out of scope
 - No bare IP. Every box needs a DNS name (`example.com`), and a record for each app served at its own
   name (Plex, Jellyfin, Emby, Seerr, PeerBanHelper); a wildcard covers them all (`*.example.com`).
+- The server needs IPv4. A server with only IPv6 is not supported.
 - Runs wherever `k0s`, `k3s` or `kubeadm` runs.
 - Servers running firewalld (the Fedora family) work out of the box. When box installs the
   cluster, it opens the firewall for the cluster's networks. If you already run a cluster,

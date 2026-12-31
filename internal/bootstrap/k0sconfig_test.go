@@ -64,3 +64,23 @@ func TestTheUpdateRewritesOnlyBoxesOwnConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestTheDualStackConfigIsBoxesOwn(t *testing.T) {
+	config := k0sDualStackConfig(testNodeIP)
+	const added = `    dualStack:
+      enabled: true
+      IPv6podCIDR: fd5a:5a5a::/108
+      IPv6serviceCIDR: fd5a:5a5a:1::/108
+`
+	if got := strings.Replace(config, added, "", 1); got != k0sNodeConfig(testNodeIP) || got == config {
+		t.Fatalf("the config is not the IPv4 one plus the dualStack block:\n%s", config)
+	}
+	next, outcome := k0sConfigMetrics([]byte(config))
+	if outcome != k0sConfigCurrent || string(next) != config {
+		t.Errorf("read as %v, want box's current config left alone", outcome)
+	}
+	edited := strings.Replace(config, "fd5a:5a5a::/108", "fd00::/108", 1)
+	if _, outcome := k0sConfigMetrics([]byte(edited)); outcome != k0sConfigEdited {
+		t.Errorf("another pod network read as %v, want the operator's file", outcome)
+	}
+}

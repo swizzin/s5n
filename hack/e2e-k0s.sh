@@ -528,6 +528,43 @@ if [ "$(uname -m)" = x86_64 ]; then
     fatal "cannot withhold the AppArmor restriction for the existing-box check"
 fi
 
+# The arm64 leg gives the runner IPv6 first, so box installs a dual-stack cluster; amd64
+# stays IPv4 only. The peer is a network namespace, and the runner has no real IPv6, so
+# anything else is rejected at once.
+DUAL=0
+ADDRESS6=2001:db8:1::10
+PEER6=2001:db8:2::2
+if [ "$(uname -m)" != x86_64 ]; then
+  DUAL=1
+  log "IPv6 for this runner: ${ADDRESS6}, with a peer at ${PEER6}"
+  uplink=$(ip -4 -o addr show to "$ADDRESS" | awk '{ print $2; exit }')
+  [ -n "$uplink" ] || fatal "no link holds ${ADDRESS}"
+  sysctl -qw "net.ipv6.conf.${uplink}.disable_ipv6=0"
+  ip netns add peer
+  ip link add up0 type veth peer name eth0 netns peer
+  sysctl -qw net.ipv6.conf.up0.disable_ipv6=0
+  ip -6 addr add 2001:db8:2::1/64 dev up0 nodad
+  ip link set up0 up
+  ip -n peer -6 addr add "$PEER6/64" dev eth0 nodad
+  ip -n peer link set lo up
+  ip -n peer link set eth0 up
+  ip -n peer -6 route add default via 2001:db8:2::1
+  ip -6 addr add "$ADDRESS6/64" dev "$uplink" nodad
+  ip -6 route replace default dev "$uplink"
+  ip6tables -I OUTPUT -o "$uplink" -d 2000::/3 -j REJECT
+  ip6tables -I FORWARD -o "$uplink" -d 2000::/3 -j REJECT
+  cat >"$WORK/peer.py" <<'PY'
+import socket
+s = socket.create_server(("::", 7000), family=socket.AF_INET6)
+while True:
+    c, a = s.accept()
+    c.recv(999)
+    c.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + a[0].encode())
+    c.close()
+PY
+  systemd-run -q --unit=e2e-ipv6-peer ip netns exec peer python3 "$WORK/peer.py"
+fi
+
 log "box bootstrap --yes: k0s, the platform, and ${APPS_LOG}"
 # The chart wait allows fifteen minutes, as long as this job: a pod that never
 # becomes Ready would be cancelled with no verdict. A first install here takes under
@@ -1152,6 +1189,31 @@ echo "  uid 65534 -> ${target}: exit ${nobody_code} (3 is refused)"
   echo "uid 65534 was not refused: exit ${nobody_code}"
   fail=1
 }
+
+if [ "$DUAL" = 1 ]; then
+  log "dual-stack: the node, the guard and a pod over IPv6"
+  node_ips=$(k get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  [ "$node_ips" = "$ADDRESS $ADDRESS6" ] ||
+    { echo "the node's addresses are '${node_ips}', want '${ADDRESS} ${ADDRESS6}'"; fail=1; }
+  grep -q "set cluster6" < <(nft list table inet "$GUARD_TABLE") ||
+    { echo "the guard's table has no cluster6 set"; fail=1; }
+  [ "$(grep -c "fd5a:" /etc/s5n/seedboxes/root.yaml)" -ge 3 ] ||
+    { echo "the grant does not name the IPv6 pod network for Jellyfin, Navidrome and NZBGet"; fail=1; }
+  qbt_ip6=$(k -n "$NS" get pod "$qbt_pod" -o jsonpath='{.status.podIPs[1].ip}')
+  echo "  ${qbt_pod} is at ${qbt_ip} and ${qbt_ip6}"
+  root_code=0
+  nobody_code=0
+  "$BOX" host-guard probe --address "[${qbt_ip6}]:${qbt_port}" --timeout 5s || root_code=$?
+  setpriv --reuid=65534 --regid=65534 --clear-groups \
+    "$BOX" host-guard probe --address "[${qbt_ip6}]:${qbt_port}" --timeout 5s || nobody_code=$?
+  [ "$root_code/$nobody_code" = 0/3 ] ||
+    { echo "over IPv6 root exits ${root_code} and uid 65534 ${nobody_code}, want 0 and 3"; fail=1; }
+  qbt_container=$(k -n "$NS" get pod "$qbt_pod" -o jsonpath='{.status.containerStatuses[?(@.name=="qbittorrent")].containerID}')
+  qbt_pid=$(/usr/local/bin/k0s ctr -n k8s.io task ls | awk -v c="${qbt_container##*/}" '$1 == c { print $2 }')
+  seen=$(nsenter -t "$qbt_pid" -n curl -s -m 5 "http://[${PEER6}]:7000/" || true)
+  [ "$seen" = 2001:db8:2::1 ] ||
+    { echo "the peer saw qBittorrent's pod as '${seen}', want this runner's 2001:db8:2::1"; fail=1; }
+fi
 
 # ---- the box a person reaches -------------------------------------------------
 log "the login and an app route over the box's address"

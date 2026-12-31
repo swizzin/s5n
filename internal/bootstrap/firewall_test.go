@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -219,24 +220,25 @@ func TestK0sNetworksAreTheOnesBoxWrote(t *testing.T) {
 			t.Fatalf("the config does not carry %q:\n%s", line, config)
 		}
 	}
-	pod, service, err := k0sNetworks([]byte(config))
-	if err != nil {
-		t.Fatalf("read the config box writes: %v", err)
+	got, err := k0sNetworks([]byte(config))
+	if want := []string{k0sPodCIDR, k0sServiceCIDR}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("read %v (%v), want %v", got, err, want)
 	}
-	if pod != k0sPodCIDR || service != k0sServiceCIDR {
-		t.Errorf("read %q and %q, want %q and %q", pod, service, k0sPodCIDR, k0sServiceCIDR)
+	got, err = k0sNetworks([]byte(k0sDualStackConfig(testNodeIP)))
+	if want := []string{k0sPodCIDR, k0sServiceCIDR, k0sPodCIDR6, k0sServiceCIDR6}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("read %v (%v) from the dual-stack config, want %v", got, err, want)
 	}
 
 	// A config without the networks is one box cannot settle: it says why rather
 	// than trusting nothing.
-	if _, _, err := k0sNetworks([]byte("apiVersion: k0s.k0sproject.io/v1beta1\nkind: ClusterConfig\nspec:\n  api:\n    address: 192.0.2.10\n")); err == nil {
+	if _, err := k0sNetworks([]byte("apiVersion: k0s.k0sproject.io/v1beta1\nkind: ClusterConfig\nspec:\n  api:\n    address: 192.0.2.10\n")); err == nil {
 		t.Error("a config with no spec.network was accepted")
 	}
 	// A quoted value reads as the network: k0s accepts both spellings, and a source
 	// firewalld cannot parse must not come out of one.
-	pod, service, err = k0sNetworks([]byte("spec:\n  network:\n    podCIDR: \"10.244.0.0/16\"\n    serviceCIDR: '10.96.0.0/12'\n"))
-	if err != nil || pod != "10.244.0.0/16" || service != "10.96.0.0/12" {
-		t.Errorf("quoted networks read as %q and %q (%v)", pod, service, err)
+	got, err = k0sNetworks([]byte("spec:\n  network:\n    podCIDR: \"10.244.0.0/16\"\n    serviceCIDR: '10.96.0.0/12'\n"))
+	if want := []string{"10.244.0.0/16", "10.96.0.0/12"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("quoted networks read as %v (%v)", got, err)
 	}
 }
 
