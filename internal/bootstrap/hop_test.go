@@ -1,12 +1,16 @@
 package bootstrap
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,12 +25,15 @@ import (
 // hopHost is one k0s host as a hop sees it: the binary at a path, a runner that answers
 // from what that file holds, and a readiness check that answers without a cluster.
 type hopHost struct {
-	bin     string
-	backups string
-	oldBody []byte
-	newBody []byte
-	oldTag  string
-	newTag  string
+	bin             string
+	backups         string
+	state           string
+	restoresNothing bool
+	staysUp         bool
+	oldBody         []byte
+	newBody         []byte
+	oldTag          string
+	newTag          string
 	// failStart is a release that is downloaded, summed and will not run.
 	failStart bool
 	// failBackup refuses the archive, which is the one refusal before anything changes.
@@ -43,6 +50,7 @@ func newHopHost(t *testing.T) *hopHost {
 	f := &hopHost{
 		bin:     filepath.Join(dir, "k0s"),
 		backups: filepath.Join(dir, "backups"),
+		state:   filepath.Join(dir, "state"),
 		oldBody: []byte("#!/bin/sh\n# k0s v1.37.2+k0s.1\n"),
 		newBody: []byte("#!/bin/sh\n# k0s v1.37.3+k0s.0\n"),
 		oldTag:  "v1.37.2+k0s.1",
@@ -53,7 +61,20 @@ func newHopHost(t *testing.T) *hopHost {
 	if err := os.WriteFile(f.bin, f.oldBody, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	f.writeState(t, "db/state.db", "old database")
+	f.writeState(t, "manifests/coredns/coredns.yaml", "old manifest")
 	return f
+}
+
+func (f *hopHost) writeState(t *testing.T, name, body string) {
+	t.Helper()
+	path := filepath.Join(f.state, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f *hopHost) Fetch(_ context.Context, url string) (io.ReadCloser, error) {
@@ -80,8 +101,20 @@ func (f *hopHost) Run(_ context.Context, path string, args ...string) ([]byte, e
 			return []byte("backup failed"), errors.New("exit status 1")
 		}
 		name := filepath.Join(args[2], "k0s_backup_2026-12-06T10_00_00_000Z.tar.gz")
-		return nil, os.WriteFile(name, []byte("archive"), 0o600)
+		return nil, writeK0sBackup(name, k0sNodeConfig(f.ips[0]))
+	case "restore":
+		if out, err := k0sRestore(args[1]); err != nil || f.restoresNothing {
+			return out, err
+		}
+		manifests := filepath.Join(f.state, "manifests", "coredns")
+		return nil, errors.Join(
+			os.WriteFile(filepath.Join(f.state, "db", "state.db"), []byte("the database"), 0o600),
+			os.MkdirAll(manifests, 0o755),
+			os.WriteFile(filepath.Join(manifests, "coredns.yaml"), []byte("old manifest"), 0o600))
 	case "stop":
+		if f.staysUp && path == "systemctl" {
+			return []byte("Job for k0scontroller.service canceled"), errors.New("exit status 1")
+		}
 		return nil, nil
 	case "start":
 		// A broken release is broken: the old binary beside it still starts, which is
@@ -98,6 +131,70 @@ func (f *hopHost) Run(_ context.Context, path string, args ...string) ([]byte, e
 	return nil, nil
 }
 
+func writeK0sBackup(path, config string) error {
+	var buf bytes.Buffer
+	zipped := gzip.NewWriter(&buf)
+	out := tar.NewWriter(zipped)
+	for _, file := range []struct{ name, body string }{
+		{"kine-state-backup.db", "the database"},
+		{"pki/ca.key", "the key"},
+		{"k0s.yaml", config},
+	} {
+		if err := out.WriteHeader(&tar.Header{Name: file.name, Mode: 0o600, Size: int64(len(file.body))}); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(out, file.body); err != nil {
+			return err
+		}
+	}
+	if err := errors.Join(out.Close(), zipped.Close()); err != nil {
+		return err
+	}
+	return os.WriteFile(path, buf.Bytes(), 0o600)
+}
+
+func readK0sBackup(path string) (map[string]string, error) {
+	in, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close()
+	unzipped, err := gzip.NewReader(in)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	for r := tar.NewReader(unzipped); ; {
+		header, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return files, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		body, err := io.ReadAll(r)
+		if err != nil {
+			return nil, err
+		}
+		files[header.Name] = string(body)
+	}
+}
+
+func k0sRestore(path string) ([]byte, error) {
+	files, err := readK0sBackup(path)
+	if err != nil {
+		return nil, err
+	}
+	values, err := k0sConfigValues([]byte(files["k0s.yaml"]))
+	if err != nil {
+		return nil, err
+	}
+	if values["spec.storage.type"] != "kine" {
+		return []byte("Error: failed to restore on step `etcd`: etcd snapshot not found"), errors.New("exit status 1")
+	}
+	return nil, nil
+}
+
 func (f *hopHost) Ready(context.Context) error { return nil }
 
 func (f *hopHost) NodeIPs(context.Context) ([]string, error) { return f.ips, nil }
@@ -110,6 +207,7 @@ func (f *hopHost) hop(t *testing.T, version string) (K0sHopResult, error) {
 	clock := time.Unix(0, 0)
 	return K0sHop{
 		BinPath:  f.bin,
+		StateDir: f.state,
 		Backups:  f.backups,
 		Fetch:    f,
 		Run:      f,
@@ -217,6 +315,222 @@ func TestAFailedMinorHopRestoresTheArchive(t *testing.T) {
 	}
 	if !bytes.Equal(f.binary(t), f.oldBody) {
 		t.Error("the binary at the path is not the version box is back on")
+	}
+}
+
+func configValues(t *testing.T, config string) map[string]string {
+	t.Helper()
+	values, err := k0sConfigValues([]byte(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return values
+}
+
+func rewriteK0sBackup(t *testing.T, config string) map[string]string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "k0s_backup.tar.gz")
+	if err := writeK0sBackup(path, config); err != nil {
+		t.Fatal(err)
+	}
+	if err := nameK0sStorage(path); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("the backup is %v, want 0600", info.Mode().Perm())
+	}
+	files, err := readK0sBackup(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func (f *hopHost) stateFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(f.state, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(f.state, path)
+		files[name] = string(body)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestARestoreKeepsNothingTheNewK0sWrote(t *testing.T) {
+	f := newHopHost(t)
+	f.newTag, f.kubelet = "v1.38.0+k0s.0", "v1.37.2+k0s"
+	f.failStart = true
+	f.writeState(t, "db/state.db-wal", "written by the new k0s")
+	f.writeState(t, "db/state.db-shm", "written by the new k0s")
+	f.writeState(t, "manifests/new/new.yaml", "written by the new k0s")
+	if res, err := f.hop(t, f.newTag); err == nil || !res.Restored {
+		t.Fatalf("a failed minor hop: %+v, %v", res, err)
+	}
+	want := map[string]string{"db/state.db": "the database", "manifests/coredns/coredns.yaml": "old manifest"}
+	if got := f.stateFiles(t); !maps.Equal(got, want) {
+		t.Errorf("k0s's state is %v, want %v", got, want)
+	}
+}
+
+func TestAK0sThatDoesNotStopIsNotBack(t *testing.T) {
+	for _, tag := range []string{"v1.37.3+k0s.0", "v1.38.0+k0s.0"} {
+		t.Run(tag, func(t *testing.T) {
+			f := newHopHost(t)
+			f.newTag = tag
+			f.failStart, f.staysUp = true, true
+			before := f.stateFiles(t)
+			res, err := f.hop(t, f.newTag)
+			if err == nil || res.Restored {
+				t.Errorf("a k0s that did not stop: %+v, %v", res, err)
+			}
+			if got := f.stateFiles(t); !maps.Equal(got, before) {
+				t.Errorf("k0s's state is %v, want %v", got, before)
+			}
+		})
+	}
+}
+
+func TestARestoreWithoutADatabaseIsAFailure(t *testing.T) {
+	f := newHopHost(t)
+	f.newTag, f.kubelet = "v1.38.0+k0s.0", "v1.37.2+k0s"
+	f.failStart, f.restoresNothing = true, true
+	res, err := f.hop(t, f.newTag)
+	if err == nil || res.Restored || !strings.Contains(err.Error(), "did not restore its database") {
+		t.Errorf("a restore that copied nothing: %+v, %v", res, err)
+	}
+}
+
+func TestTheBackupNamesItsStorage(t *testing.T) {
+	for _, tt := range []struct{ name, config, kind string }{
+		{"box's config", k0sNodeConfig("192.0.2.10"), "kine"},
+		{"a config with a storage type", "spec:\n  storage:\n    type: etcd\n", "etcd"},
+		{"a config with storage and no type", "spec:\n  storage:\n    etcd:\n      peerAddress: 192.0.2.10\n", ""},
+		{"a config with no spec", "kind: ClusterConfig\n", "kine"},
+		{"a config with an empty spec", "kind: ClusterConfig\nspec:\n", "kine"},
+		{"values YAML versions read differently", "spec:\n  telemetry:\n    enabled: yes\n  controllerManager:\n    extraArgs:\n      since: 2026-01-01\n", "kine"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			files := rewriteK0sBackup(t, tt.config)
+			if files["kine-state-backup.db"] != "the database" || files["pki/ca.key"] != "the key" {
+				t.Errorf("the other files changed: %q", files)
+			}
+			want := configValues(t, tt.config)
+			if tt.kind != "" {
+				want["spec.storage.type"] = tt.kind
+			}
+			if got := configValues(t, files["k0s.yaml"]); !maps.Equal(got, want) {
+				t.Errorf("the config is %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestADamagedBackupIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k0s_backup.tar.gz")
+	if err := writeK0sBackup(path, k0sNodeConfig("192.0.2.10")); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badSum := bytes.Clone(good)
+	badSum[len(badSum)-5] ^= 0xff
+	for name, damaged := range map[string][]byte{
+		"not an archive": []byte("not an archive"),
+		"cut short":      good[:len(good)/2],
+		"bad checksum":   badSum,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(path, damaged, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := nameK0sStorage(path); err == nil {
+				t.Error("a damaged backup was accepted")
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, damaged) {
+				t.Errorf("the backup changed: %v", err)
+			}
+		})
+	}
+}
+
+type interruptedHost struct {
+	*hopHost
+	at        string
+	during    bool
+	interrupt context.CancelFunc
+	running   bool
+}
+
+func (h *interruptedHost) Run(ctx context.Context, path string, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if h.during && args[0] == h.at {
+		h.during, h.running = false, false
+		h.interrupt()
+		return nil, ctx.Err()
+	}
+	out, err := h.hopHost.Run(ctx, path, args...)
+	switch args[0] {
+	case "stop":
+		h.running = false
+	case "start":
+		h.running = err == nil
+	}
+	if args[0] == h.at {
+		h.interrupt()
+	}
+	return out, err
+}
+
+func TestAnInterruptedHopStartsTheOldVersion(t *testing.T) {
+	for _, tt := range []struct {
+		name, at string
+		during   bool
+	}{
+		{"while k0s stops", "stop", true},
+		{"after k0s stopped", "stop", false},
+		{"while k0s starts", "start", true},
+		{"after k0s started", "start", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h := &interruptedHost{hopHost: newHopHost(t), at: tt.at, during: tt.during, interrupt: cancel, running: true}
+			if err := os.WriteFile(h.bin+".previous", []byte("an older k0s"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			res, err := K0sHop{
+				BinPath: h.bin, StateDir: h.state, Backups: h.backups, Fetch: h, Run: h, Ready: h, Kubelets: h,
+				Timeout: time.Second, Interval: time.Millisecond,
+			}.Hop(ctx, release.Versions{K0s: h.newTag, K0sSHA256: map[string]string{runtime.GOARCH: sumOf(h.newBody)}})
+			if err == nil || !res.Restored {
+				t.Errorf("the interrupted hop: %+v, %v", res, err)
+			}
+			if !h.running {
+				t.Error("k0s is stopped")
+			}
+			if !bytes.Equal(h.binary(t), h.oldBody) {
+				t.Error("the binary at the path is not the old version")
+			}
+		})
 	}
 }
 
@@ -359,6 +673,7 @@ func TestTheArchiveDirectoryIsRootsOwn(t *testing.T) {
 	clock := time.Unix(0, 0)
 	if _, err := (K0sHop{
 		BinPath:  f.bin,
+		StateDir: f.state,
 		Backups:  f.backups,
 		Fetch:    f,
 		Run:      f,
