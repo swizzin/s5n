@@ -33,6 +33,9 @@ const (
 	// own defaults (pkg/apis/k0s/v1beta1/network.go, DefaultNetwork).
 	k0sPodCIDR     = "10.244.0.0/16"
 	k0sServiceCIDR = "10.96.0.0/12"
+
+	k0sPodCIDR6     = "fd5a:5a5a::/108"
+	k0sServiceCIDR6 = "fd5a:5a5a:1::/108"
 	// k0sReleaseBase is where the k0s project publishes release assets.
 	k0sReleaseBase = "https://github.com/k0sproject/k0s/releases/download"
 )
@@ -88,6 +91,9 @@ func k0sPlan(pins release.Versions, up Uplink) InstallPlan {
 	}
 	if up.Address != "" {
 		plan.ConfigText = k0sNodeConfig(up.Address)
+		if up.Address6 != "" {
+			plan.ConfigText = k0sDualStackConfig(up.Address)
+		}
 	}
 	return plan
 }
@@ -128,6 +134,15 @@ spec:
 `, nodeIP, k0sPodCIDR, k0sServiceCIDR)
 }
 
+func k0sDualStackConfig(nodeIP string) string {
+	const next = "    kuberouter:\n"
+	return strings.Replace(k0sNodeConfig(nodeIP), next, fmt.Sprintf(`    dualStack:
+      enabled: true
+      IPv6podCIDR: %s
+      IPv6serviceCIDR: %s
+`, k0sPodCIDR6, k0sServiceCIDR6)+next, 1)
+}
+
 // k0sNodeConfigBeforeMetrics is the config the boxes before the two metrics keys wrote:
 // the update recognises it byte for byte, which is how box tells its own file from an
 // operator's.
@@ -159,7 +174,7 @@ const (
 	k0sConfigEdited
 )
 
-// k0sConfigMetrics compares the config with the two templates box writes for the address
+// k0sConfigMetrics compares the config with the templates box writes for the address
 // it pins: next is the new bytes when the file is box's older template.
 func k0sConfigMetrics(config []byte) (next []byte, outcome k0sConfigOutcome) {
 	values, err := k0sConfigValues(config)
@@ -171,7 +186,7 @@ func k0sConfigMetrics(config []byte) (next []byte, outcome k0sConfigOutcome) {
 		return nil, k0sConfigEdited
 	}
 	switch string(config) {
-	case k0sNodeConfig(addr):
+	case k0sNodeConfig(addr), k0sDualStackConfig(addr):
 		return config, k0sConfigCurrent
 	case k0sNodeConfigBeforeMetrics(addr):
 		return []byte(k0sNodeConfig(addr)), k0sConfigOlder
@@ -179,20 +194,26 @@ func k0sConfigMetrics(config []byte) (next []byte, outcome k0sConfigOutcome) {
 	return nil, k0sConfigEdited
 }
 
-// k0sNetworks reads the two networks back out of the config box wrote: a reader for
+// k0sNetworks reads the networks back out of the config box wrote: a reader for
 // the one document this package generates, not a YAML parser. It refuses a file
-// without both, because the file at that path is box's own (k0sConfigConflict) and
-// one without them is a firewall box cannot settle.
-func k0sNetworks(config []byte) (pod, service string, err error) {
+// without them, because the file at that path is box's own (k0sConfigConflict) and
+// one without the IPv4 pair is a firewall box cannot settle.
+func k0sNetworks(config []byte) ([]string, error) {
 	values, err := k0sConfigValues(config)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	pod, service = values["spec.network.podCIDR"], values["spec.network.serviceCIDR"]
+	pod, service := values["spec.network.podCIDR"], values["spec.network.serviceCIDR"]
 	if pod == "" || service == "" {
-		return "", "", fmt.Errorf("the k0s config carries no podCIDR and serviceCIDR under spec.network, so box does not know which networks to trust")
+		return nil, fmt.Errorf("the k0s config carries no podCIDR and serviceCIDR under spec.network, so box does not know which networks to trust")
 	}
-	return pod, service, nil
+	networks := []string{pod, service}
+	for _, key := range []string{"IPv6podCIDR", "IPv6serviceCIDR"} {
+		if cidr := values["spec.network.dualStack."+key]; cidr != "" {
+			networks = append(networks, cidr)
+		}
+	}
+	return networks, nil
 }
 
 // k0sConfigValues reads every scalar of the config box wrote, by dotted key: a hand
@@ -255,14 +276,14 @@ func installRefusal(plan InstallPlan, root bool, findings []Finding) string {
 
 // k0sConfigConflict refuses a config at the install path that box did not write: k0s
 // reads /etc/k0s/k0s.yaml by default, so a file there is somebody's decision, and box
-// can neither install around it (k0s merges it) nor overwrite it. Exactly box's own
-// bytes are reused, left by a run that failed before starting k0s.
+// can neither install around it (k0s merges it) nor overwrite it. A config box wrote is
+// replaced, left by a run that failed before starting k0s.
 func k0sConfigConflict(path, want string) string {
 	got, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
-	if string(got) == want {
+	if _, outcome := k0sConfigMetrics(got); string(got) == want || outcome != k0sConfigEdited {
 		return ""
 	}
 	// A refusal is the fact, the one command that fixes it, and what happens next

@@ -134,6 +134,9 @@ func (k K0sInstaller) Install(ctx context.Context, plan InstallPlan) error {
 		return k.leftBehind(plan, "box could not write the k0s config it installs with", nil, err)
 	}
 	r.Detail("wrote " + config)
+	if plan.Uplink.Address6 != "" {
+		r.Detail("IPv6 on, with " + plan.Uplink.Address6)
+	}
 	out, err := k.runK0s(ctx, installArgs(plan, config)...)
 	if err != nil {
 		step.Failed(err)
@@ -212,6 +215,13 @@ func disableComponentsArg() string {
 	return "--disable-components=" + strings.Join(K0sDisabledComponents, ",")
 }
 
+func (p InstallPlan) nodeIPs() string {
+	if p.Uplink.Address6 == "" {
+		return p.NodeIP
+	}
+	return p.NodeIP + "," + p.Uplink.Address6
+}
+
 // installArgs is the one k0s command the installer runs. `k0s install controller`
 // writes its flags into the systemd unit, so the pin survives reboots, and
 // --kubelet-extra-args is how a kubelet flag reaches k0s's kubelet (k0s v1.37.2+k0s.1,
@@ -220,7 +230,7 @@ func installArgs(plan InstallPlan, config string) []string {
 	return []string{
 		k0sInstallSubcommand, k0sControllerSubcommand, "--single",
 		"--config", config,
-		"--kubelet-extra-args=--node-ip=" + plan.NodeIP,
+		"--kubelet-extra-args=--node-ip=" + plan.nodeIPs(),
 		disableComponentsArg(),
 	}
 }
@@ -457,6 +467,9 @@ func (p DryRunInstaller) Install(_ context.Context, plan InstallPlan) error {
 	r.Line(fmt.Sprintf("box would install k0s %s for %s on this clean host: /usr/local/bin/k0s, install controller --single, start", plan.Version, arch))
 	if plan.NodeIP != "" {
 		r.Line(fmt.Sprintf("box would pin the node IP to %s on %s (MTU %d), and the k0s API address to the same", plan.NodeIP, plan.Uplink.Interface, plan.Uplink.MTU))
+		if plan.Uplink.Address6 != "" {
+			r.Line(fmt.Sprintf("box would turn on IPv6 with %s", plan.Uplink.Address6))
+		}
 	}
 	return nil
 }

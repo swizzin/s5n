@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -32,7 +33,14 @@ const (
 	// rtfUp is RTF_UP: both route tables print flags in hex, and a route without it
 	// is not usable.
 	rtfUp = 0x1
+
+	// IFA_F_TEMPORARY, then IFA_F_DADFAILED, IFA_F_DEPRECATED and IFA_F_TENTATIVE:
+	// https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/if_addr.h
+	ifaTemporary = 0x01
+	ifaUnusable  = 0x08 | 0x20 | 0x40
 )
+
+var errIPv6Only = errors.New("this server has no IPv4 default route. box needs IPv4 because GitHub and ghcr.io have no IPv6 addresses. Set up IPv4, then run `sudo box bootstrap` again")
 
 // Link is one local interface: the MTU an auto-detecting CNI would take, the device
 // type that tells a tunnel from a wire, and its addresses.
@@ -62,6 +70,7 @@ func (l Link) Tunnel() bool {
 type Uplink struct {
 	Interface string
 	Address   string
+	Address6  string
 	MTU       int
 	Tunnel    bool
 }
@@ -81,20 +90,18 @@ type Net interface {
 // family, a connected UDP socket for the source address (connecting sends no packet),
 // /sys/class/net for the device types. No netlink, no write.
 type LinuxNet struct {
-	procRoute, procRoute6, sysNet string
-	links                         func() ([]Link, error)
-	source                        func(network, destination string) (netip.Addr, error)
+	procRoute, procRoute6, procInet6, sysNet string
+	links                                    func() ([]Link, error)
+	source                                   func(network, destination string) (netip.Addr, error)
 }
 
-// Uplink finds the default route's family, the address the kernel sources for it and
-// the link that address sits on: the tables decide the family, and the kernel's own
-// choice of source address decides the link, policy routing included.
+// Uplink finds the address the kernel sources for the IPv4 default route and the link
+// that address sits on: the kernel's own choice decides the link, policy routing included.
 func (n LinuxNet) Uplink() (Uplink, error) {
-	network, err := n.defaultFamily()
-	if err != nil {
+	if err := n.needIPv4Route(); err != nil {
 		return Uplink{}, err
 	}
-	addr, err := n.sourceFor(network)
+	addr, err := n.sourceFor("udp4")
 	if err != nil {
 		return Uplink{}, fmt.Errorf("ask the kernel which address it sources from: %w", err)
 	}
@@ -105,9 +112,63 @@ func (n LinuxNet) Uplink() (Uplink, error) {
 	return Uplink{
 		Interface: link.Name,
 		Address:   addr.String(),
+		Address6:  n.address6(link),
 		MTU:       link.MTU,
 		Tunnel:    link.Tunnel(),
 	}, nil
+}
+
+func (n LinuxNet) address6(uplink Link) string {
+	if !n.routesIPv6() {
+		return ""
+	}
+	addr, err := n.sourceFor("udp6")
+	if err != nil || !publicIPv6.Contains(addr) {
+		return ""
+	}
+	if link, ok := n.InterfaceFor(addr.String()); !ok || link.Name != uplink.Name {
+		return ""
+	}
+	data, err := os.ReadFile(n.inet6Path())
+	if err != nil {
+		return addr.String()
+	}
+	flags := inet6Flags(data)
+	if flags[addr]&(ifaTemporary|ifaUnusable) == 0 {
+		return addr.String()
+	}
+	network := netip.PrefixFrom(addr, 64).Masked()
+	for _, a := range uplink.Addrs {
+		if f, ok := flags[a]; ok && network.Contains(a) && f&(ifaTemporary|ifaUnusable) == 0 {
+			return a.String()
+		}
+	}
+	return ""
+}
+
+// https://www.iana.org/assignments/ipv6-address-space
+var publicIPv6 = netip.MustParsePrefix("2000::/3")
+
+func inet6Flags(data []byte) map[netip.Addr]uint64 {
+	out := map[netip.Addr]uint64{}
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 6 {
+			continue
+		}
+		raw, err := hex.DecodeString(f[0])
+		if err != nil {
+			continue
+		}
+		addr, ok := netip.AddrFromSlice(raw)
+		if !ok {
+			continue
+		}
+		if flags, err := strconv.ParseUint(f[4], 16, 32); err == nil {
+			out[addr] = flags
+		}
+	}
+	return out
 }
 
 // InterfaceFor finds the link that holds addr by asking the kernel for every
@@ -132,20 +193,19 @@ func (n LinuxNet) InterfaceFor(addr string) (Link, bool) {
 	return Link{}, false
 }
 
-// defaultFamily is IPv4 first (dual-stack is a later spike), and a host whose only
-// default route is IPv6 uses that. The node is one address, pinned, in either family.
-func (n LinuxNet) defaultFamily() (string, error) {
-	if data, err := os.ReadFile(n.routePath()); err == nil {
-		if hasDefaultRouteIPv4(data) {
-			return "udp4", nil
-		}
+func (n LinuxNet) needIPv4Route() error {
+	if data, err := os.ReadFile(n.routePath()); err == nil && hasDefaultRouteIPv4(data) {
+		return nil
 	}
-	if data, err := os.ReadFile(n.route6Path()); err == nil {
-		if hasDefaultRouteIPv6(data) {
-			return "udp6", nil
-		}
+	if n.routesIPv6() {
+		return errIPv6Only
 	}
-	return "", errors.New("this host has no IPv4 and no IPv6 default route")
+	return errors.New("this host has no IPv4 and no IPv6 default route")
+}
+
+func (n LinuxNet) routesIPv6() bool {
+	data, err := os.ReadFile(n.route6Path())
+	return err == nil && hasDefaultRouteIPv6(data)
 }
 
 // sourceFor asks the local address of a route to a documentation address in the
@@ -241,7 +301,7 @@ func hasDefaultRouteIPv4(data []byte) bool {
 		if len(f) < 8 {
 			continue
 		}
-		if f[1] != "00000000" || f[7] != "00000000" {
+		if f[0] == "*" || f[1] != "00000000" || f[7] != "00000000" {
 			continue
 		}
 		if flags, err := strconv.ParseUint(f[3], 16, 32); err == nil && flags&rtfUp != 0 {
@@ -281,6 +341,13 @@ func (n LinuxNet) route6Path() string {
 		return n.procRoute6
 	}
 	return "/proc/net/ipv6_route"
+}
+
+func (n LinuxNet) inet6Path() string {
+	if n.procInet6 != "" {
+		return n.procInet6
+	}
+	return "/proc/net/if_inet6"
 }
 
 func (n LinuxNet) sysPath() string {

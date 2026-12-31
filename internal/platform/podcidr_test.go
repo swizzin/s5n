@@ -21,7 +21,7 @@ func TestPodCIDRsAreTheClustersOwnNetwork(t *testing.T) {
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "c"}},
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "d"}, Spec: corev1.NodeSpec{PodCIDR: "10.244.1.0/24"}},
 	)}
-	got, err := k.podCIDRs(context.Background())
+	got, err := k.allPodCIDRs(context.Background())
 	if err != nil {
 		t.Fatalf("pod CIDRs: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestNoPodCIDRMeansNoGuess(t *testing.T) {
 	k := &Kubernetes{cs: fake.NewSimpleClientset(
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}},
 	)}
-	got, err := k.podCIDRs(context.Background())
+	got, err := k.allPodCIDRs(context.Background())
 	if err != nil {
 		t.Fatalf("pod CIDRs: %v", err)
 	}

@@ -150,14 +150,13 @@ func (d *Decision) Bootstrap(ctx context.Context, opts Options) (Result, error) 
 	// 4. A clean host: install k0s, then adopt the cluster box just started. Only
 	// this branch reaches the installer's download, and the k0s is the release's
 	// pin, so a bump is a chart release rather than a new box.
-	pins, err := d.platformPins(ctx)
-	if err != nil {
-		return stop(err.Error()), nil
-	}
 	// The node IP is chosen before anything is downloaded: a host whose default route
 	// leaves through a tunnel is refused, with the paragraph on what a node there
 	// would do, and a host with no default route has nothing to pin.
 	up, err := d.net().Uplink()
+	if errors.Is(err, errIPv6Only) {
+		return stop(err.Error()), nil
+	}
 	if err != nil {
 		return stop(fmt.Sprintf("box pins the node IP to this host's uplink before it installs k0s, and cannot find one: %v", err)), nil
 	}
@@ -169,6 +168,10 @@ func (d *Decision) Bootstrap(ctx context.Context, opts Options) (Result, error) 
 	// whose other workload may use it.
 	if why := cniRefusal(d.cniDir()); why != "" {
 		return stop(why), nil
+	}
+	pins, err := d.platformPins(ctx)
+	if err != nil {
+		return stop(err.Error()), nil
 	}
 	plan := k0sPlan(pins, up)
 	if opts.Preview {
@@ -206,9 +209,9 @@ func (d *Decision) Bootstrap(ctx context.Context, opts Options) (Result, error) 
 		// what it does to the firewall, so it says it here.
 		if d.firewall().Running(ctx) {
 			res.Firewall.Active = true
-			if pod, service, err := k0sNetworks([]byte(plan.ConfigText)); err == nil {
-				res.Firewall.CIDRs = []string{pod, service}
-				res.Notes = append(res.Notes, fmt.Sprintf("firewalld is running; the platform plan would add %s and %s to its trusted zone, permanently and now", pod, service))
+			if networks, err := k0sNetworks([]byte(plan.ConfigText)); err == nil {
+				res.Firewall.CIDRs = networks
+				res.Notes = append(res.Notes, fmt.Sprintf("firewalld is running. box would add %s to its trusted zone, permanently and now", strings.Join(networks, " and ")))
 			}
 		}
 		return res, nil
@@ -264,12 +267,12 @@ func (d *Decision) withFirewall(ctx context.Context, res Result) Result {
 		res.Firewall.Warning = fmt.Sprintf("firewalld is running and box could not read the k0s config it installed with (%s: %v): add the cluster's pod and service networks to firewalld's trusted zone by hand", path, err)
 		return res
 	}
-	pod, service, err := k0sNetworks(raw)
+	networks, err := k0sNetworks(raw)
 	if err != nil {
 		res.Firewall.Warning = fmt.Sprintf("firewalld is running and %s: add the cluster's pod and service networks to firewalld's trusted zone by hand", err)
 		return res
 	}
-	res.Firewall.CIDRs = []string{pod, service}
+	res.Firewall.CIDRs = networks
 	// The zone is read, so a re-run says the networks are already there rather than
 	// presenting them as this run's install. A query that fails leaves the plan
 	// saying install: the step's own error is the one a person should read.
@@ -287,12 +290,12 @@ func (d *Decision) withPlanFirewall(ctx context.Context, res Result, configText 
 		return res
 	}
 	res.Firewall.Active = true
-	pod, service, err := k0sNetworks([]byte(configText))
+	networks, err := k0sNetworks([]byte(configText))
 	if err != nil {
 		res.Firewall.Warning = fmt.Sprintf("firewalld is running and the k0s config box would install with cannot be read back (%v): add the cluster's pod and service networks to firewalld's trusted zone by hand", err)
 		return res
 	}
-	res.Firewall.CIDRs = []string{pod, service}
+	res.Firewall.CIDRs = networks
 	return res
 }
 

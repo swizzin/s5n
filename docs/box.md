@@ -871,6 +871,11 @@ uplink, not a tunnel) and whatever a cloud gives.
   because another workload on the host may use it.
 - **Once the API answers, the Node's address is checked against the pin;** a mismatch
   fails like any other step after the binary is in place, naming both addresses.
+- **A server with a public IPv6 address gets a dual-stack cluster.** box adds that address
+  to `--node-ip` and gives k0s an IPv6 pod network and service network. It doesn't use a
+  private or temporary IPv6 address, or one on another network link. IPv4 keeps working if
+  the server loses its IPv6 address later.
+- **A server with only IPv6 stops the install.** GitHub and ghcr.io have no IPv6 addresses.
 - **On a cluster box didn't install,** a node address on a tunnel this host holds is one
   warning line. box doesn't change that cluster.
 - **Only a real host proves it:** kind never boots k0s, so `hack/e2e-k0s.sh` runs on the
