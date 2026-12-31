@@ -32,6 +32,7 @@ type hopHost struct {
 	staysUp         bool
 	neverReady      bool
 	failed          bool
+	failKubectl     bool
 	oldBody         []byte
 	newBody         []byte
 	oldTag          string
@@ -116,6 +117,11 @@ func (f *hopHost) Run(_ context.Context, path string, args ...string) ([]byte, e
 	case "stop":
 		if f.staysUp && path == "systemctl" {
 			return []byte("Job for k0scontroller.service canceled"), errors.New("exit status 1")
+		}
+		return nil, nil
+	case "kubectl":
+		if f.failKubectl {
+			return []byte("error: timed out waiting for the condition"), errors.New("exit status 1")
 		}
 		return nil, nil
 	case "reset-failed":
@@ -305,7 +311,7 @@ func TestAFailedPatchHopPutsTheOldVersionBack(t *testing.T) {
 		t.Error("the binary at the path is not the version box is back on")
 	}
 	for _, call := range f.trace {
-		if strings.HasPrefix(call, "restore ") {
+		if strings.HasPrefix(call, "restore ") || strings.HasPrefix(call, "kubectl ") {
 			t.Errorf("a patch hop restored the archive: %q", f.trace)
 		}
 	}
@@ -313,6 +319,21 @@ func TestAFailedPatchHopPutsTheOldVersionBack(t *testing.T) {
 
 // A minor hop restores the archive before it starts the old binary: a newer API server
 // may have migrated what kine holds, and the old one only starts against the backup.
+func TestAFailedRestartStillSaysTheOldK0sIsBack(t *testing.T) {
+	f := newHopHost(t)
+	f.newTag, f.kubelet = "v1.38.0+k0s.0", "v1.37.2+k0s"
+	f.failStart, f.failKubectl = true, true
+	res, err := f.hop(t, f.newTag)
+	if !res.Restored || err == nil || !strings.Contains(err.Error(), "back on "+f.oldTag) || !strings.Contains(err.Error(), "couldn't restart pods") {
+		t.Fatalf("result %+v: %v", res, err)
+	}
+	for _, want := range []string{"kube-proxy", "coredns", "kube-router", "metallb-system", "cert-manager", "envoy-gateway-system"} {
+		if !strings.Contains(strings.Join(f.trace, "\n"), want) {
+			t.Errorf("%s was not restarted: %q", want, f.trace)
+		}
+	}
+}
+
 func TestAHopToAK0sThatNeverGetsReadyStartsTheOldOneAgain(t *testing.T) {
 	f := newHopHost(t)
 	f.neverReady = true
@@ -341,6 +362,14 @@ func TestAFailedMinorHopRestoresTheArchive(t *testing.T) {
 	}
 	if !restored {
 		t.Errorf("a minor hop did not restore %s: %q", res.Backup, f.trace)
+	}
+	calls := strings.Join(f.trace, "\n")
+	start, proxy := strings.LastIndex(calls, "\nstart"), strings.Index(calls, "-l k8s-app=kube-proxy")
+	if start < 0 || proxy < start {
+		t.Errorf("kube-proxy does not start again after the restore: %q", f.trace)
+	}
+	if strings.Contains(calls, "seedbox") {
+		t.Errorf("an app restarted: %q", f.trace)
 	}
 	if !bytes.Equal(f.binary(t), f.oldBody) {
 		t.Error("the binary at the path is not the version box is back on")
