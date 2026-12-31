@@ -1431,6 +1431,15 @@ else
   diff <(printf '%s\n' "$broken_pods") <(printf '%s\n' "$broken_after") | sed 's/^/    /' || true
   fail=1
 fi
+service_code=000
+for _ in $(seq 30); do
+  service_code=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' https://10.96.0.1/readyz || true)
+  [ "$service_code" = 000 ] || break
+  sleep 1
+done
+echo "  the API answers ${service_code} through its Service"
+[ "$service_code" != 000 ] ||
+  { echo "nothing in the cluster can reach the API after a failed hop"; fail=1; }
 nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
   { echo "the host guard's table is gone after a failed hop"; fail=1; }
 backups=$(find /var/lib/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
