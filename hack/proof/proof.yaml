@@ -190,7 +190,7 @@ rows:
     gap: a pinned app staying put through an update
   - do: survive a k0s that won't start
     run: [update]
-    e2e: {k0s: "the failure hop: a k0s that downloads, verifies and never starts"}
+    e2e: {k0s: "the failure hop: a k0s minor that downloads, verifies and never starts, so box restores its backup"}
   - do: run the update again after it was cut off
     run: [update]
     gap: an update killed partway
