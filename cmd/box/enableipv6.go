@@ -31,14 +31,10 @@ type enableIPv6Flags struct {
 
 func addEnableIPv6Flags(fs *flag.FlagSet) enableIPv6Flags {
 	addChartFlags(fs, chartVersionBootstraps)
-	valuesDefault := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		valuesDefault = seedbox.ValuesPath(home)
-	}
 	return enableIPv6Flags{
 		record:     fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
-		grantPath:  fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")"),
-		valuesPath: fs.String("values", valuesDefault, valuesUsage),
+		grantPath:  addGrantFlag(fs),
+		valuesPath: addValuesFlag(fs),
 		yes:        fs.Bool("yes", false, "do not ask"),
 		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 	}

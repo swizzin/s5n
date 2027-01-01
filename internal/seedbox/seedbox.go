@@ -33,14 +33,17 @@ import (
 // "Two files per seedbox").
 const GrantDir = hostroot.SeedboxDir
 
-// GrantPath is the grant file for a user.
-func GrantPath(user string) string {
-	return filepath.Join(GrantDir, user+".yaml")
+type Files struct {
+	Grant  string
+	Values string
 }
 
-// ValuesPath is a user's values file, given that user's home directory.
-func ValuesPath(home string) string {
-	return filepath.Join(home, ".config", "box", "values.yaml")
+func DefaultFiles() Files {
+	files := Files{Grant: filepath.Join(GrantDir, "root.yaml")}
+	if home, err := os.UserHomeDir(); err == nil {
+		files.Values = filepath.Join(home, ".config", "box", "values.yaml")
+	}
+	return files
 }
 
 // Doc is one parsed YAML document plus the bytes it came from: every edit is a

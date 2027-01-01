@@ -806,14 +806,11 @@ func sayStone(out say.Reporter, step update.StoneStep, floor string) {
 // unattended answers; every flag existed at box-v0.8.32, the oldest stone.
 func stoneArgs(o *updateFlags, yes, plain bool, step update.StoneStep) []string {
 	args := []string{updateCmd, "--hold-box", "--chart-version", step.Reach}
-	defaultValues := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		defaultValues = seedbox.ValuesPath(home)
-	}
-	if *o.valuesPath != defaultValues {
+	files := seedbox.DefaultFiles()
+	if *o.valuesPath != files.Values {
 		args = append(args, "--values", *o.valuesPath)
 	}
-	if *o.grantPath != seedbox.GrantPath("root") {
+	if *o.grantPath != files.Grant {
 		args = append(args, "--grant", *o.grantPath)
 	}
 	if *o.kubeconfig != "" {

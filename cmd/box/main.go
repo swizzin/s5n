@@ -971,13 +971,9 @@ type applyFlags struct {
 }
 
 func addApplyFlags(fs *flag.FlagSet) *applyFlags {
-	valuesDefault := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		valuesDefault = seedbox.ValuesPath(home)
-	}
 	o := &applyFlags{chart: addChartFlags(fs, chartVersionApplies)}
-	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")")
-	o.valuesPath = fs.String("values", valuesDefault, valuesUsage)
+	o.grantPath = addGrantFlag(fs)
+	o.valuesPath = addValuesFlag(fs)
 	o.kubeconfig = fs.String("kubeconfig", "", "use this kubeconfig and no other")
 	o.yes = fs.Bool("yes", false, "apply without asking")
 	return o
@@ -1272,13 +1268,9 @@ type initFlags struct {
 // addInitFlags is init's questions as flags, under the wording its command gives
 // --chart-version: bootstrap installs a release, configure applies the box's.
 func addInitFlags(fs *flag.FlagSet, versionUsage string) *initFlags {
-	valuesDefault := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		valuesDefault = seedbox.ValuesPath(home)
-	}
 	o := &initFlags{fs: fs, chart: addChartFlags(fs, versionUsage)}
-	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")")
-	o.valuesPath = fs.String("values", valuesDefault, valuesUsage)
+	o.grantPath = addGrantFlag(fs)
+	o.valuesPath = addValuesFlag(fs)
 	o.namespace = fs.String("namespace", "", "the seedbox's namespace (default: s5n-<login>, or the grant's)")
 	o.domain = fs.String("domain", "", "the box's domain, e.g. box.example.com")
 	o.dataPath = fs.String("data-path", "", "where downloads and media live")

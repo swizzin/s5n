@@ -387,10 +387,6 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 // addCutoverApplyFlags shares apply's flags and discover's kubeconfig: one
 // cluster is read and installed into, and one values file feeds both halves.
 func addCutoverApplyFlags(fs *flag.FlagSet, kubeconfig *string) *migrateApplyFlags {
-	valuesDefault := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		valuesDefault = seedbox.ValuesPath(home)
-	}
 	o := &migrateApplyFlags{
 		applyFlags: &applyFlags{chart: addChartFlags(fs, chartVersionApplies)},
 		install:    addInstallFlags(fs),
@@ -398,8 +394,8 @@ func addCutoverApplyFlags(fs *flag.FlagSet, kubeconfig *string) *migrateApplyFla
 		details:    fs.Bool("details", false, "print every change instead of a summary"),
 		yolo:       fs.Bool("yolo", false, "allow a downgrade: an older app on config a newer one wrote"),
 	}
-	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")")
-	o.valuesPath = fs.String("values", valuesDefault, valuesUsage)
+	o.grantPath = addGrantFlag(fs)
+	o.valuesPath = addValuesFlag(fs)
 	o.yes = fs.Bool("yes", false, "apply without asking")
 	o.kubeconfig = kubeconfig
 	return o

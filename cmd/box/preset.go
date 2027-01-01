@@ -11,7 +11,6 @@ import (
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/qbtpreset"
 	"github.com/swizzin/s5n/internal/release"
-	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/update"
 )
 
@@ -32,15 +31,11 @@ type presetFlags struct {
 }
 
 func addPresetFlags(fs *flag.FlagSet) *presetFlags {
-	valuesDefault := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		valuesDefault = seedbox.ValuesPath(home)
-	}
 	return &presetFlags{
 		undo:       fs.Bool("undo", false, "put back the settings the newest backup holds"),
 		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
-		grantPath:  fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")"),
-		valuesPath: fs.String("values", valuesDefault, valuesUsage),
+		grantPath:  addGrantFlag(fs),
+		valuesPath: addValuesFlag(fs),
 		kubeconfig: fs.String("kubeconfig", "", "use this kubeconfig and no other"),
 		repo:       fs.String("chart-repo", release.DefaultChartRepo, "the chart's OCI repository (default: "+release.DefaultChartRepo+")"),
 	}

@@ -807,14 +807,10 @@ type statusFlags struct {
 }
 
 func addStatusFlags(fs *flag.FlagSet) *statusFlags {
-	valuesDefault := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		valuesDefault = seedbox.ValuesPath(home)
-	}
 	return &statusFlags{
 		record:     fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
-		grantPath:  fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")"),
-		valuesPath: fs.String("values", valuesDefault, valuesUsage),
+		grantPath:  addGrantFlag(fs),
+		valuesPath: addValuesFlag(fs),
 		kubeconfig: fs.String("kubeconfig", "", "use this kubeconfig and no other"),
 	}
 }
