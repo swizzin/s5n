@@ -506,7 +506,7 @@ func TestReporterToFinishIsOneBlock(t *testing.T) {
 	r := NewReporter(ReporterOptions{Out: &buf, Width: 80, NoColor: true, Yes: true})
 	r.ToFinish([]say.Row{
 		{Mark: say.MarkNeeds, Name: "certificates", Facts: []string{"add a DNS record for box.example.test"}, Command: "box configure"},
-		{Mark: say.MarkNeeds, Name: "updates", Facts: []string{"run this from cron every 15 minutes"}, Command: "box update --timer"},
+		{Mark: say.MarkNeeds, Name: "updates", Facts: []string{"run from cron every 15 minutes"}, Command: "box update --timer"},
 	})
 	r.Close()
 	lines := strip(buf.String())
@@ -514,7 +514,7 @@ func TestReporterToFinishIsOneBlock(t *testing.T) {
 		"  ! to finish",
 		"    certificates  add a DNS record for box.example.test",
 		"                  $ box configure",
-		"    updates       run this from cron every 15 minutes",
+		"    updates       run from cron every 15 minutes",
 		"                  $ box update --timer",
 	}
 	for i, w := range want {

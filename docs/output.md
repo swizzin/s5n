@@ -48,7 +48,7 @@ wrapped in the middle of a token: a long one continues with a trailing ` \`, the
 shell does. Many similar commands become one.
 
 ```
-! sonarr is held on 5.0.0.3041 until a release ships a fixed image
+! sonarr held at 5.0.0.3041 · waiting for a fixed release
   $ box status
 ```
 
@@ -216,7 +216,7 @@ s5n 0.6.2 → 0.6.3 · 1 step · prowlarr and sonarr will update
 ✓ sonarr         rolled back to 5.0.0.3041 · its 15:33 snapshot
 ✓ wiring         34 checks · 41s
 
-! sonarr is held on 5.0.0.3041 until a release ships a fixed image
+! sonarr held at 5.0.0.3041 · waiting for a fixed release
   $ box status
 ```
 
@@ -272,7 +272,7 @@ A box built from a rehearsal snapshot has no internet, so its pending rows are t
 real run's to clear. It says so once, under them.
 
 ```
-· rehearsal · pending rows clear on the real run
+· rehearsal · the real run finishes pending checks
 ```
 
 A Job that never reports is one `✗` row: what box waited for, the Job's newest
@@ -309,7 +309,7 @@ cluster
 platform
   + cert-manager v1.21.3 · Envoy Gateway 1.9.3 · admission policies
   ? MetalLB 0.16.2, unless the Gateway gets an address without it
-  ? host guard: host processes cannot reach the pod network, unless you say no
+  ? host guard: restricts host access to pod networking, unless you say no
   … the seedbox's own answers: its domain, both paths, its apps, the login
 install the platform and alice's seedbox? [Y/n] y
 ✓ Envoy Gateway  38s
@@ -322,8 +322,8 @@ install the platform and alice's seedbox? [Y/n] y
 ✓ s5n 0.6.3      11 apps · torrent port 30013 · 2m40s
 ✓ wiring         38 checks · 41s
 ✓ box            installed at /usr/local/bin/box
-✓ host guard     on · restricts pod network access from the host
-· turn it off    set guard.host to off in box.yaml, then
+✓ host guard     on · restricts host access to pod networking
+· turn it off    set guard.host: off in box.yaml, then
                  $ sudo box bootstrap
 ✓ updates        on · checked every 1h
 · turn them off  set update.timer to off in box.yaml
@@ -488,7 +488,7 @@ runs it anyway.
 
 ```
 ✗ sonarr  4.0.29 → 4.0.14
-          s5n's version is older, so it may not start
+          s5n's version is older · may not start
   $ box migrate apply /var/lib/s5n/migrate/migrate-20261123T045038Z-final.tar.gz --yolo
 · nothing has moved
 ```
@@ -500,7 +500,7 @@ apps, and `box migrate discover` prints a `!` row for each app.
 instead of the refusal, and the run goes ahead.
 
 ```
-! sonarr  4.0.29 → 4.0.14 · s5n's version is older, so it may not start
+! sonarr  4.0.29 → 4.0.14 · s5n's version is older · may not start
 ```
 
 An app that can't start doesn't stop the migration (decided, #546). box waits until every app
@@ -510,8 +510,8 @@ gets a row when it is turned off and again at the end. If nothing would be left 
 turns nothing off and the run fails.
 
 ```
-! navidrome  off  couldn't start: s5n has 0.65, and its settings are from 0.66
-                  its settings are kept · turn it on once s5n has 0.66 or newer
+! navidrome  off  failed to start · settings are from 0.66 · s5n has 0.65
+                  settings kept · turn it on once s5n has 0.66 or newer
                   $ sudo box install navidrome
 ```
 
@@ -585,8 +585,8 @@ mark, each row says what is left, and the command that clears it hangs under
 the row it belongs to.
 
 ```
-✓ host guard     on · restricts pod network access from the host
-· turn it off    set guard.host to off in box.yaml, then
+✓ host guard     on · restricts host access to pod networking
+· turn it off    set guard.host: off in box.yaml, then
                  $ sudo box bootstrap
 ✓ updates        on · checked every 1h
 · turn them off  set update.timer to off in box.yaml

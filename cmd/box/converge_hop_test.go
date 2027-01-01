@@ -104,14 +104,30 @@ func TestAHopThatCannotComeBackSaysSo(t *testing.T) {
 	c := newConvergeCase(t)
 	var order []string
 	conv := c.hopRun(t, release.Versions{K0s: hopAt}, func(context.Context, release.Versions) (bootstrap.K0sHopResult, error) {
-		return bootstrap.K0sHopResult{From: "v1.37.2+k0s.1"}, errors.New("k0s v1.37.3+k0s.0 did not come up")
+		return bootstrap.K0sHopResult{From: "v1.37.2+k0s.1", RollbackFailed: true}, errors.New("k0s v1.37.3+k0s.0 did not come up")
 	}, &order)
 	if err := conv.run(context.Background()); err == nil {
 		t.Fatal("converge carried on")
 	}
 	out := c.out.String()
-	if !strings.Contains(out, "k0s did not move, and v1.37.2+k0s.1 did not come back") {
+	if !strings.Contains(out, "update failed · rollback to v1.37.2+k0s.1 failed") {
 		t.Errorf("the row does not say the old version did not come back:\n%s", out)
+	}
+}
+
+func TestAHopThatNeverMovedK0sClaimsNoRollback(t *testing.T) {
+	for from, want := range map[string]string{"v1.37.2+k0s.1": "update failed · still on v1.37.2+k0s.1", "": "update failed\n"} {
+		c := newConvergeCase(t)
+		var order []string
+		conv := c.hopRun(t, release.Versions{K0s: hopAt}, func(context.Context, release.Versions) (bootstrap.K0sHopResult, error) {
+			return bootstrap.K0sHopResult{From: from}, errors.New("read the kubelet version: apiserver unreachable")
+		}, &order)
+		if err := conv.run(context.Background()); err == nil {
+			t.Fatal("converge carried on")
+		}
+		if out := c.out.String(); !strings.Contains(out, want) || strings.Contains(out, "rollback") {
+			t.Errorf("from %q: the row does not say %q:\n%s", from, want, out)
+		}
 	}
 }
 

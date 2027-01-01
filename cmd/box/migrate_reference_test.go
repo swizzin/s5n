@@ -195,7 +195,7 @@ func TestAReferenceSnapshotHoldsTheStateOnly(t *testing.T) {
 		t.Fatalf("the report has %d carry lines for one app: %v", len(note), note)
 	}
 	source := filepath.Join(o.Root, read.plan.Apps["plex"].Config)
-	for _, want := range []string{"stays at " + source, "on this host", "9 bytes"} {
+	for _, want := range []string{"stays at " + source, "9 bytes"} {
 		if !strings.Contains(note[0], want) {
 			t.Errorf("the report line %q does not say %q", note[0], want)
 		}

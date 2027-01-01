@@ -12,10 +12,7 @@ import (
 	"testing"
 )
 
-const (
-	rowWords        = 6
-	rowBaselineFile = "testdata/rows.txt"
-)
+const rowWords = 6
 
 var (
 	explains  = regexp.MustCompile(`(?i)\b(so|because|even if)\b`)
@@ -42,13 +39,11 @@ func rowFault(fact string) (name, fix string) {
 }
 
 func TestWhatRowsSay(t *testing.T) {
-	baseline := readBaseline(t, rowBaselineFile)
 	root := repoRoot(t)
 	packages := map[string][]string{}
 	for _, path := range boxFiles(t, root) {
 		packages[filepath.Dir(path)] = append(packages[filepath.Dir(path)], path)
 	}
-	seen := map[string]bool{}
 	rows := 0
 	for _, paths := range packages {
 		fset := token.NewFileSet()
@@ -66,22 +61,17 @@ func TestWhatRowsSay(t *testing.T) {
 			if name == "" {
 				continue
 			}
-			key := strconv.Quote(fact.text)
-			seen[key] = true
-			if !baseline[key] {
-				pos := fset.Position(fact.pos)
-				rel, err := filepath.Rel(root, pos.Filename)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Errorf("%s:%d: %s in a row box prints: %s\n\t%s", rel, pos.Line, name, fix, key)
+			pos := fset.Position(fact.pos)
+			rel, err := filepath.Rel(root, pos.Filename)
+			if err != nil {
+				t.Fatal(err)
 			}
+			t.Errorf("%s:%d: %s in a row box prints: %s\n\t%q", rel, pos.Line, name, fix, fact.text)
 		}
 	}
 	if rows < 100 {
 		t.Fatalf("found %d row facts in box: the scan is broken", rows)
 	}
-	checkBaselineUsed(t, rowBaselineFile, baseline, seen)
 }
 
 type rowFact struct {
@@ -93,6 +83,7 @@ type rowScan struct {
 	consts map[string]ast.Expr
 	funcs  map[string]*ast.FuncDecl
 	facts  []rowFact
+	lists  []string
 }
 
 func rowFacts(files []*ast.File) []rowFact {
@@ -169,17 +160,41 @@ func (s *rowScan) list(e ast.Expr, fn *ast.FuncDecl) {
 		}
 	case *ast.CallExpr:
 		if isName(e.Fun, "append") {
-			for _, arg := range e.Args[1:] {
-				s.add(arg, fn)
+			s.list(e.Args[0], fn)
+			for i, arg := range e.Args[1:] {
+				if e.Ellipsis.IsValid() && i == len(e.Args)-2 {
+					s.list(arg, fn)
+				} else {
+					s.add(arg, fn)
+				}
 			}
+		} else if id, ok := e.Fun.(*ast.Ident); ok {
+			s.returnedList(id.Name)
 		}
 	case *ast.Ident:
+		key := strconv.Itoa(int(fn.Body.Pos())) + e.Name
+		if slices.Contains(s.lists, key) {
+			return
+		}
+		s.lists = append(s.lists, key)
 		for _, v := range assigned(fn, e.Name) {
-			if !isName(v, e.Name) {
-				s.list(v, fn)
-			}
+			s.list(v, fn)
 		}
 	}
+}
+
+func (s *rowScan) returnedList(name string) {
+	fn := s.funcs[name]
+	if fn == nil || fn.Body == nil || slices.Contains(s.lists, name) {
+		return
+	}
+	s.lists = append(s.lists, name)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) > 0 {
+			s.list(r.Results[0], fn)
+		}
+		return true
+	})
 }
 
 func (s *rowScan) add(e ast.Expr, fn *ast.FuncDecl) {
@@ -331,6 +346,12 @@ func f(err error) {
 	facts := []string{fact}
 	facts = append(facts, "from an append")
 	_ = say.Row{Facts: facts}
+	_ = say.Row{Facts: listed(2)}
+}
+
+func listed(n int) []string {
+	facts := []string{"from a list helper"}
+	return append(facts, "from its append")
 }
 `
 	file, err := parser.ParseFile(token.NewFileSet(), "p.go", src, parser.SkipObjectResolution)
@@ -343,8 +364,8 @@ func f(err error) {
 	}
 	slices.Sort(got)
 	want := []string{
-		"%s", "from %d verbs", "from a const", "from a helper", "from a literal", "from a variable",
-		"from an append", "joined: %s", "then %s",
+		"%s", "from %d verbs", "from a const", "from a helper", "from a list helper", "from a literal", "from a variable",
+		"from an append", "from its append", "joined: %s", "then %s",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)

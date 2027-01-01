@@ -946,9 +946,9 @@ record, read strictly and by key; `box-host-guard.service` loads them `Before=ne
 which is before k0s, because at boot the API is not up yet. `box.yaml`'s `guard.host` is
 `on` or `off`; absent, bootstrap decides by who installed the cluster. A host box sets up
 itself is not asked: the install is the acknowledgement, the plan carries the step as
-`+ host guard: restricts pod network access from the host`, box turns it on and writes the
+`+ host guard: restricts host access to pod networking`, box turns it on and writes the
 answer, and the run ends with a row saying it is on and one row saying how to turn it
-off, `set guard.host to off in box.yaml, then`, with `sudo box bootstrap` under it as a
+off, `set guard.host: off in box.yaml, then`, with `sudo box bootstrap` under it as a
 command. On a cluster box did not install, bootstrap shows the step with its networks
 and uids and asks once, default yes, before the platform's own question (`--yes` answers
 yes), and the answer is written either way. On a fresh host that one question installs the platform and the seedbox together, so
@@ -2697,14 +2697,14 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
 - **seedbox** holds the rows that are not apps: the release when it failed, with the
   command that clears it, then wiring and storage:
   - **wiring** is the last run's receipt: `ok Nov 30 03:14, nothing to change`, `ok ...,
-    3 writes`, `pending Nov 30 03:14, 3 checks wait on a person` while a check still
+    3 writes`, `3 checks waiting for you · ran Nov 30 03:14` while a check still
     needs its answer, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
     sonarr/downloadclient`.
   - **storage** is one line for both host paths: `data /srv/s5n/data 18.2 TiB of 24.0 TiB
     (76%) · config /srv/s5n/config 41.0 GiB of 100.0 GiB (41%)`, in binary units with one
     decimal. Both give what is used of each volume's size.
   - **root CA** appears only when the box's root is on a key bootstrap replaces:
-    `! root CA  P-256 key · bootstrap replaces it with a P-384 root`, with
+    `! root CA  P-256 key · bootstrap will replace it`, with
     `sudo box bootstrap`. It is not a problem and does not change the exit code.
 **A problem is five things (proposed).** A failed release, an instance that is not Ready (no pod counts, an app that is starting doesn't),
 the last wiring run failed, a storage path at 90% used or more, the last update failed.

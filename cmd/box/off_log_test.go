@@ -72,11 +72,11 @@ func TestAnAppThatCannotStartLeavesItsLog(t *testing.T) {
 	if !slices.Equal(read, []string{"plex"}) {
 		t.Errorf("read the logs of %v, want plex's", read)
 	}
-	if strings.Count(out.String(), "database disk image is malformed") != 2 || !strings.Contains(out.String(), "its last log lines are below") {
+	if strings.Count(out.String(), "database disk image is malformed") != 2 || !strings.Contains(out.String(), "last log lines below") {
 		t.Errorf("the screen doesn't show the log when it happens and at the end:\n%s", out.String())
 	}
 	if len(run.kept) != 2 || run.kept[0].Name != "plex" || len(run.kept[0].Log) != 1 || run.kept[0].Command != "sudo box install plex" ||
-		run.kept[1].Fact != "it needs plex, which couldn't start" {
+		run.kept[1].Fact != "needs plex · plex failed to start" {
 		t.Errorf("kept %+v", run.kept)
 	}
 }
@@ -85,12 +85,12 @@ func TestStatusListsAnAppBoxTurnedOff(t *testing.T) {
 	f := statusTest()
 	was := statusCode(f)
 	f.Off = []snapshot.Off{
-		{Name: "navidrome", Fact: "couldn't start: it crashed 4 times", Command: "sudo box install navidrome", Log: []string{"boom"}},
-		{Name: "tautulli", Fact: "it needs plex, which couldn't start", Command: "sudo box install tautulli"},
+		{Name: "navidrome", Fact: "failed to start · crashed 4 times", Command: "sudo box install navidrome", Log: []string{"boom"}},
+		{Name: "tautulli", Fact: "needs plex · plex failed to start", Command: "sudo box install tautulli"},
 		{Name: f.Apps[0].Name, Fact: "stale"},
 	}
 	screen := statusScreenText(f)
-	for _, want := range []string{"couldn't start: it crashed 4 times", "$ sudo box logs navidrome\n", "$ sudo box install tautulli\n"} {
+	for _, want := range []string{"failed to start · crashed 4 times", "$ sudo box logs navidrome\n", "$ sudo box install tautulli\n"} {
 		if !strings.Contains(screen, want) {
 			t.Errorf("status doesn't say %q:\n%s", want, screen)
 		}

@@ -257,7 +257,7 @@ func TestCutoverSwizzinRefusesAnOlderAppBeforeAnythingStops(t *testing.T) {
 		t.Fatalf("cutover = %v, want the printed downgrade refusal", err)
 	}
 	out := text.String()
-	for _, want := range []string{"qbittorrent", "99.1 → ", "run the same command with --yolo", "nothing has moved"} {
+	for _, want := range []string{"qbittorrent", "99.1 → ", "add --yolo to move anyway", "nothing has moved"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the refusal does not say %q:\n%s", want, out)
 		}

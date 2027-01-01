@@ -775,7 +775,7 @@ if [ "$(uname -m)" = x86_64 ]; then
     echo "box update in the existing-box path exited ${update_code} (124 is the 480s timeout)"
     exit "$update_code"
   fi
-  grep -qF "restarted under the s5n-runtime profile; recreated transmission" "$update_existing" ||
+  grep -qF "restarted with the s5n-runtime profile · recreated transmission" "$update_existing" ||
     { echo "box update did not report the confinement restart and recreated transmission"; fail=1; }
   [ -f /etc/apparmor.d/s5n-runtime ] ||
     { echo "box update did not write /etc/apparmor.d/s5n-runtime"; fail=1; }

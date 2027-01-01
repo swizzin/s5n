@@ -405,7 +405,7 @@ EOF
   "$WORK/box" update --timer "${flags[@]}" >"$WORK/pin-held.txt" 2>&1 ||
     { cat "$WORK/pin-held.txt"; return 1; }
   cat "$WORK/pin-held.txt"
-  says "$WORK/pin-held.txt" "the update to ${tag} failed. The timer will try again when that tag is rebuilt" ||
+  says "$WORK/pin-held.txt" "update to ${tag} failed · will retry when rebuilt" ||
     { echo "the timer did not say that it leaves Prowlarr alone"; return 1; }
   [ "$($K -n "$NS" get pod prowlarr-0 -o jsonpath='{.metadata.uid}')" = "$uid" ] ||
     { echo "the timer restarted Prowlarr again"; return 1; }
@@ -875,7 +875,7 @@ EOF
     { echo "box did not say sonarr crashed on the new image:"; grep -i "sonarr" "$WORK/update-b.txt" | head -5; fail=1; }
   grep -Eq "^✓ sonarr +rolled back to ${sonarr_tag} · its [0-9]{2}:[0-9]{2} snapshot$" "$WORK/update-b.txt" ||
     { echo "box did not say sonarr was back on ${sonarr_tag} with its copy:"; grep -i "rolled back" "$WORK/update-b.txt" | head -5; fail=1; }
-  grep -qF "! sonarr is held on ${sonarr_tag} until a release ships a fixed image" "$WORK/update-b.txt" ||
+  grep -qF "! sonarr held at ${sonarr_tag} · waiting for a fixed release" "$WORK/update-b.txt" ||
     { echo "box did not say sonarr stays on ${sonarr_tag}:"; grep -i "held" "$WORK/update-b.txt" | head -5; fail=1; }
   grep -qF "  \$ box status" "$WORK/update-b.txt" ||
     { echo "box did not name the one command that shows the hold:"; grep -i "box status" "$WORK/update-b.txt" | head -3; fail=1; }
@@ -1398,7 +1398,7 @@ print(name)' "$WORK/pending.json") || fail=1
     --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-preset.txt" 2>&1; then
     cat "$WORK/apply-preset.txt"; fail=1; return 0
   fi
-  grep -q "an earlier box command stopped it" "$WORK/apply-preset.txt" ||
+  grep -q "started again · an earlier command was interrupted" "$WORK/apply-preset.txt" ||
     { echo "apply did not start the stopped app:"; cat "$WORK/apply-preset.txt"; fail=1; }
   [ "$($K -n "$NS" get secret "$pending" -o jsonpath='{.metadata.labels.status}')" = failed ] ||
     { echo "the unfinished revision is not marked failed"; fail=1; }

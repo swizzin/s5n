@@ -631,13 +631,8 @@ func statusWiringRow(f statusFacts) say.Row {
 		row.Facts = []string{statusUnreadable(f.WiringReason)}
 	case f.Wiring.Status == "ok":
 		if n := statusWiringPending(f.Wiring); n > 0 {
-			verb := "wait"
-			if n == 1 {
-				verb = "waits"
-			}
 			row.Mark = say.MarkNeeds
-			row.Facts = []string{fmt.Sprintf("pending %s, %s %s on a person",
-				statusAt(f.Wiring.FinishedAt), statusCount(n, "check"), verb)}
+			row.Facts = []string{statusCount(n, "check") + " waiting for you", "ran " + statusAt(f.Wiring.FinishedAt)}
 			break
 		}
 		row.Mark = say.MarkDone
@@ -719,7 +714,7 @@ func statusRootRows(f statusFacts) []say.Row {
 	}
 	return []say.Row{{
 		Mark: say.MarkNeeds, Name: "root CA", State: f.RootKey + " key",
-		Facts: []string{"bootstrap replaces it with a P-384 root"}, Command: sudoBootstrap,
+		Facts: []string{"bootstrap will replace it"}, Command: sudoBootstrap,
 	}}
 }
 

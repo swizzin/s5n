@@ -200,7 +200,7 @@ func (b *unitBox) decide(out say.Reporter) {
 		case got.Changed:
 			out.Rows([]say.Row{{Mark: say.MarkDone, Name: boxName, Facts: []string{"installed at " + got.Path}}})
 		case got.Kept != "":
-			out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{got.Kept + " is newer, so it runs from " + got.Path}}})
+			out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{"using the newer " + got.Kept + " at " + got.Path}}})
 		}
 		return
 	}
@@ -349,7 +349,7 @@ func timerFollowUp(string) say.Row {
 	return say.Row{
 		Mark:    say.MarkNeeds,
 		Name:    "updates",
-		Facts:   []string{"run this from cron every 15 minutes"},
+		Facts:   []string{"run from cron every 15 minutes"},
 		Command: "box update --timer",
 	}
 }

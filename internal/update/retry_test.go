@@ -41,7 +41,7 @@ func TestARetryTakesTheHeldReleaseAgain(t *testing.T) {
 	if !strings.Contains(out, "s5n 0.4.0 → 0.5.0") {
 		t.Fatalf("the plan's first line does not name the held release:\n%s", out)
 	}
-	if !strings.Contains(out, "s5n 0.5.0 failed to update on this box before; this run takes it") {
+	if !strings.Contains(out, "s5n 0.5.0 failed before · will retry") {
 		t.Fatalf("the plan does not say why it is that release:\n%s", out)
 	}
 	if h.confirm.asks != 1 {
@@ -99,7 +99,7 @@ func TestARetryOfTheReleaseTheBoxAlreadyRunsNamesTheWayOut(t *testing.T) {
 		t.Fatalf("result = %+v, want the held release the box already runs", res)
 	}
 	out := h.out.String()
-	if !strings.Contains(out, "nothing to retry: 0.5.0 is installed and its update failed at its health gate") {
+	if !strings.Contains(out, "nothing to retry · 0.5.0 is installed · update failed at the health gate") {
 		t.Fatalf("the run does not say why there is nothing to retry:\n%s", out)
 	}
 	if !strings.Contains(out, "$ sudo box rollback sonarr") {

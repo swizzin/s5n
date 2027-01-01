@@ -292,9 +292,14 @@ func (c converge) hopK0s(ctx context.Context) (bool, error) {
 // hopFailed is the one row a failed hop leaves: the version it is on now, and the log a
 // person reads. A hop that could not put the old version back leads with that.
 func (c converge) hopFailed(res bootstrap.K0sHopResult, err error) {
-	facts := []string{"back on " + res.From}
-	if !res.Restored {
-		facts = []string{"k0s did not move, and " + res.From + " did not come back"}
+	facts := []string{"update failed"}
+	switch {
+	case res.Restored:
+		facts = []string{"back on " + res.From}
+	case res.RollbackFailed:
+		facts = append(facts, "rollback to "+res.From+" failed")
+	case res.From != "":
+		facts = append(facts, "still on "+res.From)
 	}
 	if path := logPath(runLog); path != "" {
 		facts = append(facts, "the log is "+path)
@@ -486,8 +491,8 @@ func (g guardTurnOn) run(ctx context.Context) {
 	// What this run did, and the one way back: an update turns the guard on without
 	// anyone answering, so it has to say how to undo it.
 	say.Or(g.out, nil).Rows([]say.Row{
-		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", "host processes cannot reach the pod network"}},
-		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in " + hostconf.FileName + ", then"}, Command: sudoBootstrap},
+		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", guardEffect}},
+		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host: off in " + hostconf.FileName + ", then"}, Command: sudoBootstrap},
 	})
 	g.tell(ctx, true, "")
 }
@@ -577,7 +582,7 @@ func guardCheckRow(record string, conf hostconf.Config) (say.Row, bool) {
 	if err != nil || rec == nil || rec.Source != bootstrap.SourceK0sManaged {
 		return say.Row{}, false
 	}
-	return say.Row{Mark: string(say.Install), Name: guardRowName, Facts: []string{"this update would turn it on", "host processes cannot reach the pod network"}}, true
+	return say.Row{Mark: string(say.Install), Name: guardRowName, Facts: []string{"this update will turn it on", guardEffect}}, true
 }
 
 // convergeCheck is what `box update --check` says about the platform: one row per
@@ -715,14 +720,14 @@ func (c converge) confineHostRuntime(ctx context.Context, active, hopRestarted, 
 	if err != nil {
 		return fmt.Errorf("recreate the apps under the AppArmor runtime profile: %w", err)
 	}
-	fact := "restarted under the " + hostapparmor.ProfileName + " profile; nothing to recreate"
+	facts := []string{"restarted with the " + hostapparmor.ProfileName + " profile"}
 	if len(apps) > 0 {
-		fact = "restarted under the " + hostapparmor.ProfileName + " profile; recreated " + strings.Join(apps, ", ")
+		facts = append(facts, "recreated "+strings.Join(apps, ", "))
 	}
 	c.report().Rows([]say.Row{{
 		Mark:  say.MarkDone,
 		Name:  k0sRowName,
-		Facts: []string{fact},
+		Facts: facts,
 	}})
 	return nil
 }

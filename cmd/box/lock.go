@@ -199,7 +199,7 @@ func resumeKilled(ctx context.Context, kubeconfig, namespace string, opts releas
 		return false, err
 	}
 	for _, app := range apps {
-		rows = append(rows, say.Row{Mark: say.MarkDone, Name: app, Facts: []string{"started again: an earlier box command stopped it and was interrupted"}})
+		rows = append(rows, say.Row{Mark: say.MarkDone, Name: app, Facts: []string{"started again", "an earlier command was interrupted"}})
 	}
 	if len(rows) > 0 {
 		out.Rows(rows)

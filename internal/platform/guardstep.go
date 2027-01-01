@@ -135,11 +135,11 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 		return
 	}
 	g.Spec = spec
-	text := "host guard: restricts pod network access from the host"
+	text := "host guard: restricts host access to pod networking"
 	if g.Ask {
 		// The question's own words are the ones box has always asked it in; the
 		// fact box states itself says what the guard restricts.
-		text = "host guard: host processes cannot reach the pod network"
+		text = "host guard: restricts host access to pod networking"
 	}
 	step := Step{
 		Kind: StepGuard,

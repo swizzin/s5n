@@ -33,7 +33,8 @@ type K0sHopResult struct {
 	// Backup is the archive this hop made. A hop that changed nothing makes none.
 	Backup string
 	// Restored is a hop that failed and is back on From.
-	Restored bool
+	Restored       bool
+	RollbackFailed bool
 }
 
 // K0sHop moves the k0s on this host to the release a chart pins, in place: the
@@ -137,6 +138,7 @@ func (h K0sHop) Hop(ctx context.Context, pins release.Versions) (K0sHopResult, e
 			restore = backup
 		}
 		if backErr := h.putBack(context.WithoutCancel(ctx), staged, from, restore, moved, want); backErr != nil {
+			res.RollbackFailed = true
 			return res, fmt.Errorf("k0s %s did not come up (%v), and %s did not come back either: %v", rel.Version, err, from, backErr)
 		}
 		res.Restored = true

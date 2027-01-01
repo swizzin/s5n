@@ -36,7 +36,7 @@ type AppVersion struct {
 var noDatabase = map[string]bool{"jackett": true}
 
 // MayNotStart is what every screen says of a Downgrade (#546).
-const MayNotStart = "s5n's version is older, so it may not start"
+const MayNotStart = "s5n's version is older · may not start"
 
 // Downgrade says this release runs an older app than wrote the config.
 func (v AppVersion) Downgrade() bool { return v.Known && v.Cmp < 0 && !v.NoDatabase }

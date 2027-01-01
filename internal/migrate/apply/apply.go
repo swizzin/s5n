@@ -299,7 +299,7 @@ func dataRootLabel(root DataRoot) string {
 func dataRootFacts(root DataRoot) []string {
 	facts := []string{root.Host + " → " + root.Container}
 	if root.Copy {
-		facts = append(facts, "copy on import: hardlinks do not cross filesystems")
+		facts = append(facts, "will copy on import, not hardlink")
 	}
 	if root.Why != "" {
 		facts = append(facts, root.Why)
@@ -314,7 +314,7 @@ func dataRootLines(roots []DataRoot) []string {
 	for _, root := range roots {
 		line := fmt.Sprintf("data: %s -> %s", root.Host, root.Container)
 		if root.Copy {
-			line += " (copy on import: hardlinks do not cross filesystems)"
+			line += " (will copy on import, not hardlink)"
 		}
 		rows = append(rows, line)
 		if root.Why != "" {

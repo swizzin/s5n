@@ -43,7 +43,7 @@ func TestOnlySwizzinsOwnServicesAreStartedOrDisabled(t *testing.T) {
 func TestAFinishedSwizzinMigrationNamesTheServicesToDisable(t *testing.T) {
 	var out bytes.Buffer
 	reportSwizzinRestart(&say.Plain{W: &out}, []string{"nginx.service", "sonarr.service"})
-	for _, want := range []string{"will start again at the next reboot", "$ sudo systemctl disable nginx.service sonarr.service"} {
+	for _, want := range []string{"services will start again at reboot", "$ sudo systemctl disable nginx.service sonarr.service"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}

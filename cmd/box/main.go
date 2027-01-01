@@ -925,14 +925,14 @@ func (c classChooser) ChooseGatewayClass(classes []bootstrap.GatewayClass) (stri
 // cluster, which a dry run does not write.
 func dryRunRow() say.Row {
 	return say.Row{Mark: say.MarkNote, Name: "dry run",
-		Facts: []string{"the cluster is decided: the platform and the seedbox are planned against one, so this run stops here"}}
+		Facts: []string{"stops here", "the rest needs a cluster"}}
 }
 
 // boxConfigRow is the one row for root's file when this run made it: where it is,
 // and what a person would otherwise have to guess it holds.
 func boxConfigRow(path string) say.Row {
 	return say.Row{Mark: say.MarkNote, Name: "config", State: "new",
-		Facts: []string{path, "the update timer and the notice address"}}
+		Facts: []string{path, "update timer and notice address"}}
 }
 
 // newPrompt is the questions' UI: the reporter's own when it drew this run's

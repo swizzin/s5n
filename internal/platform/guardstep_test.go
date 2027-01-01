@@ -641,7 +641,7 @@ func TestAFreshInstallsGuardIsPlannedAsAFactAndKept(t *testing.T) {
 	if guardItem.Mark != say.Install {
 		t.Errorf("the guard's plan line is marked %q, want the + line box decided", guardItem.Mark)
 	}
-	if want := "host guard: restricts pod network access from the host"; guardItem.Text != want {
+	if want := "host guard: restricts host access to pod networking"; guardItem.Text != want {
 		t.Errorf("the guard's plan line = %q, want %q", guardItem.Text, want)
 	}
 

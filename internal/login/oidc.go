@@ -309,7 +309,7 @@ func (d *Decision) writeLoginSecret(ctx context.Context, cl Cluster, found bool,
 	d.report().Rows([]say.Row{{
 		Mark:  say.MarkNeeds,
 		Name:  "login key",
-		Facts: []string{"it encrypts the login's saved accounts: without it, every account has to be set up again"},
+		Facts: []string{"back this up", "losing it resets every account"},
 		// umask 077: the file is the key itself, and a shell's redirect makes it with the
 		// person's umask, readable by every user on the host.
 		Command: "(umask 077; " + d.kubectl() + " -n " + Namespace + " get secret " + authelia.SecretName + " -o yaml > " + authelia.SecretName + ".yaml)",

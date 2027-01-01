@@ -163,8 +163,8 @@ func TestACheckPlansTheTrimTheRunWouldDo(t *testing.T) {
 	f.needed = true
 	f.check(t)
 	out := f.out.String()
-	if !strings.Contains(out, "+ k0s") || !strings.Contains(out, "this update would turn off metrics-server, autopilot and update-prober") ||
-		!strings.Contains(out, "and close the kube-router and kube-proxy metrics") {
+	if !strings.Contains(out, "+ k0s") || !strings.Contains(out, "will turn off metrics-server, autopilot and update-prober") ||
+		!strings.Contains(out, "will close kube-router and kube-proxy metrics") {
 		t.Fatalf("the check does not plan the trim:\n%s", out)
 	}
 }

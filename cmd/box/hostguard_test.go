@@ -136,13 +136,13 @@ func TestTheRunSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
 		t.Errorf("the first row is %+v, want the guard's own", rows[0])
 	}
 	if facts := strings.Join(rows[0].Facts, " · "); !strings.Contains(facts, "on") ||
-		!strings.Contains(facts, "restricts pod network access from the host") {
+		!strings.Contains(facts, "restricts host access to pod networking") {
 		t.Errorf("the first row's facts = %q", facts)
 	}
 	if rows[0].Facts[0] != "on" {
 		t.Errorf("the guard's state is %q, want on first", rows[0].Facts[0])
 	}
-	if facts := strings.Join(rows[1].Facts, " · "); facts != "set guard.host to off in box.yaml, then" {
+	if facts := strings.Join(rows[1].Facts, " · "); facts != "set guard.host: off in box.yaml, then" {
 		t.Errorf("the way off = %q, want the update's own words", facts)
 	}
 	if rows[1].Command != "sudo box bootstrap" {

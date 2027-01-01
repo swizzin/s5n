@@ -219,10 +219,10 @@ func TestAnUpdateSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
 	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
 	f.run(t, hostconf.Defaults())
 	out := f.out.String()
-	if !strings.Contains(out, "✓ host guard") || !strings.Contains(out, "on · host processes cannot reach the pod network") {
+	if !strings.Contains(out, "✓ host guard") || !strings.Contains(out, "on · restricts host access to pod networking") {
 		t.Errorf("the update does not say the guard was turned on:\n%s", out)
 	}
-	if !strings.Contains(out, "set guard.host to off in box.yaml, then") || !strings.Contains(out, "$ sudo box bootstrap") {
+	if !strings.Contains(out, "set guard.host: off in box.yaml, then") || !strings.Contains(out, "$ sudo box bootstrap") {
 		t.Errorf("the update does not say how to turn it off:\n%s", out)
 	}
 	lines := 0
@@ -247,7 +247,7 @@ func TestACheckPlansTheGuardTheRunWouldTurnOn(t *testing.T) {
 	out := &say.Plain{W: &f.out}
 	guardCheck(out, f.record, hostconf.Defaults())
 	got := f.out.String()
-	if !strings.Contains(got, "+ host guard") || !strings.Contains(got, "this update would turn it on") {
+	if !strings.Contains(got, "+ host guard") || !strings.Contains(got, "this update will turn it on") {
 		t.Fatalf("the check does not plan the guard:\n%s", got)
 	}
 	after, err := os.ReadFile(f.record)

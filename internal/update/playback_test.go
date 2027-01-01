@@ -470,7 +470,7 @@ func TestPlaybackHoldImageOnlyKeepsPlayingAppWhileOthersMove(t *testing.T) {
 		t.Fatalf("hold = %+v, want image-only plex held a day from now", hold)
 	}
 	if !strings.Contains(p.out.String(), "plex") || !strings.Contains(p.out.String(), "1 stream (alice)") ||
-		!strings.Contains(p.out.String(), "update held at 1.0.0 until") {
+		!strings.Contains(p.out.String(), "playing · held at 1.0.0 until") {
 		t.Fatalf("held row missing:\n%s", p.out)
 	}
 	raw, err := json.Marshal(p.state.state)
@@ -521,7 +521,7 @@ func TestPlaybackHoldRetrySameReleaseKeepsFirstHeldThenClears(t *testing.T) {
 		!p.state.state.Playback[0].Deadline.Equal(firstHeld.Add(time.Hour)) {
 		t.Fatalf("Playback = %+v, want first-held preserved", p.state.state.Playback)
 	}
-	if !strings.Contains(p.out.String(), "is current") || !strings.Contains(p.out.String(), "update held at 1.0.0 until") {
+	if !strings.Contains(p.out.String(), "is current") || !strings.Contains(p.out.String(), "playing · held at 1.0.0 until") {
 		t.Fatalf("held retry output missing:\n%s", p.out)
 	}
 
@@ -584,7 +584,7 @@ func TestPlaybackHoldSameReleaseDeadlineMovesAnyway(t *testing.T) {
 	if p.state.state.Playback != nil {
 		t.Fatalf("Playback = %+v, want cleared after the deadline", p.state.state.Playback)
 	}
-	if !strings.Contains(p.out.String(), "the playback hold ended at") {
+	if !strings.Contains(p.out.String(), "playing · hold ended at") {
 		t.Fatalf("deadline row missing:\n%s", p.out)
 	}
 }
@@ -617,7 +617,7 @@ func TestPlaybackHoldBeyondImageHoldsWholeReleaseUntilClear(t *testing.T) {
 		t.Fatalf("hold = %+v, want whole jellyfin hold", hold)
 	}
 	if !strings.Contains(p.out.String(), "jellyfin") || !strings.Contains(p.out.String(), "2 streams (bob, carol)") ||
-		!strings.Contains(p.out.String(), "pod changes beyond its image; update held until") {
+		!strings.Contains(p.out.String(), "pod changes beyond its image · update held until") {
 		t.Fatalf("whole hold row missing:\n%s", p.out)
 	}
 	if !p.state.state.LastCheck.Equal(p.now) {
@@ -685,7 +685,7 @@ func TestPlaybackHoldBeyondImageDeadlineAppliesWholeRelease(t *testing.T) {
 	if p.state.state.Playback != nil {
 		t.Fatalf("Playback = %+v, want cleared after the deadline", p.state.state.Playback)
 	}
-	if !strings.Contains(p.out.String(), "the playback hold ended at") {
+	if !strings.Contains(p.out.String(), "playing · hold ended at") {
 		t.Fatalf("deadline row missing:\n%s", p.out)
 	}
 	if len(res.Steps) != 1 || !reflect.DeepEqual(res.Steps[0].Moving, []string{"jellyfin", "sonarr"}) {
@@ -926,7 +926,7 @@ func TestPlaybackHoldCheckWritesOnlyLastCheckAndReports(t *testing.T) {
 				digests: map[string]string{"plex": digestB, "sonarr": digestB},
 			},
 			body: `{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"},"User":{"title":"alice"}}]}}`,
-			want: []string{"would hold", "plex", "1 stream (alice)", "update held at 1.0.0 until"},
+			want: []string{"would hold", "plex", "1 stream (alice)", "playing · held at 1.0.0 until"},
 		},
 		{
 			name:    "beyond-image reason",
@@ -937,7 +937,7 @@ func TestPlaybackHoldCheckWritesOnlyLastCheckAndReports(t *testing.T) {
 				appMarker: map[string]string{"jellyfin": "debug"},
 			},
 			body: `[{"NowPlayingItem":{"Name":"Film"}}]`,
-			want: []string{"would hold", "jellyfin", "pod changes beyond its image; update held until"},
+			want: []string{"would hold", "jellyfin", "pod changes beyond its image · update held until"},
 		},
 	}
 	for _, tc := range cases {
@@ -967,7 +967,7 @@ func TestPlaybackHoldCheckWritesOnlyLastCheckAndReports(t *testing.T) {
 					t.Fatalf("--check output missing %q:\n%s", want, out)
 				}
 			}
-			if !strings.Contains(out, "--check: nothing was written but the check time") {
+			if !strings.Contains(out, "--check: nothing changed") {
 				t.Fatalf("--check note missing:\n%s", out)
 			}
 			if len(res.Steps) != 1 {
@@ -1007,7 +1007,7 @@ func TestPlaybackHoldManualWaitRecordsFirstHeldAndExitsZero(t *testing.T) {
 	if len(p.state.state.Playback) != 1 || p.state.state.Playback[0].FirstHeld.IsZero() {
 		t.Fatalf("Playback = %+v, want first-held recorded", p.state.state.Playback)
 	}
-	if !strings.Contains(p.out.String(), "waiting.") || !strings.Contains(p.out.String(), "timer will try again") {
+	if !strings.Contains(p.out.String(), "waiting for playback to end · will update anyway at ") {
 		t.Fatalf("Wait sentence missing:\n%s", p.out)
 	}
 	if !res.Current && len(res.Steps) == 0 {
@@ -1330,7 +1330,7 @@ func TestPlaybackHoldImageOnlyDeadlineNewTargetMovesNormally(t *testing.T) {
 	if p.state.state.Playback != nil {
 		t.Fatalf("Playback = %+v, want cleared after the deadline", p.state.state.Playback)
 	}
-	if !strings.Contains(p.out.String(), "the playback hold ended at") {
+	if !strings.Contains(p.out.String(), "playing · hold ended at") {
 		t.Fatalf("deadline row missing:\n%s", p.out)
 	}
 }

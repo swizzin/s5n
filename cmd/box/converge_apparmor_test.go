@@ -180,7 +180,7 @@ func TestAHopConfinesTheRuntimeBeforeTheChart(t *testing.T) {
 	if !profileExists(root) || !dropInExists(root) {
 		t.Error("converge did not leave the profile and drop-in on disk")
 	}
-	if out := c.out.String(); !strings.Contains(out, "restarted under the s5n-runtime profile; recreated transmission") {
+	if out := c.out.String(); !strings.Contains(out, "restarted with the s5n-runtime profile · recreated transmission") {
 		t.Errorf("the restart has no confinement line:\n%s", out)
 	}
 }
@@ -381,7 +381,7 @@ func TestAConvergeRestartsOnlyWhenTheRuntimeIsNotConfined(t *testing.T) {
 			t.Errorf("converge restarted k0s after the hop already did: %q", r.calls)
 		}
 		out := c.out.String()
-		if !strings.Contains(out, "restarted under the s5n-runtime profile; recreated transmission") {
+		if !strings.Contains(out, "restarted with the s5n-runtime profile · recreated transmission") {
 			t.Errorf("the hop's confinement row is missing:\n%s", out)
 		}
 		if !strings.Contains(out, "v1.37.3+k0s.0 → "+appArmorPins) {

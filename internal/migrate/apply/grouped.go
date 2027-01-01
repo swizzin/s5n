@@ -210,7 +210,7 @@ func appFacts(in InstanceSummary) []string {
 	}
 	facts = append(facts, changeFacts(in.Changes)...)
 	for _, a := range in.Accounts {
-		facts = append(facts, fmt.Sprintf("account %q becomes %s (sign in through the box)", a.From, a.To))
+		facts = append(facts, fmt.Sprintf("account %q becomes %s · sign in with your box login", a.From, a.To))
 	}
 	for _, o := range in.Owned {
 		facts = append(facts, "keeps "+ownedPhrase(o))
