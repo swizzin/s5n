@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -78,45 +79,77 @@ func readSmall(at *safefs.Anchor, name string) ([]byte, bool) {
 	return raw, err == nil
 }
 
-// missingPasswords is each app whose password the chart is about to generate. A failed read
-// names none: a stored password must not be printed again (#577).
-func (a *Applier) missingPasswords(ctx context.Context, namespace string, values map[string]any) []appPassword {
-	if a.OpenSecret == nil {
+// sharedPasswordKey is the password every app account box makes starts with (#275).
+const sharedPasswordKey = "app-password"
+
+// passwordsBefore is what the Secret held before the release.
+type passwordsBefore struct {
+	// missing is each app whose password the chart is about to write.
+	missing []appPassword
+	// known is the shared password, "" when no account has it yet.
+	known string
+}
+
+// missingPasswords reads the Secret before the release. A failed read names no app: a
+// stored password must not be printed again (#577).
+func (a *Applier) missingPasswords(ctx context.Context, namespace string, sb *seedbox.Seedbox, root string, values map[string]any) passwordsBefore {
+	var before passwordsBefore
+	if a.OpenSecret == nil || !slices.ContainsFunc(appPasswords, func(pw appPassword) bool { return pw.on(values) }) {
+		return before
+	}
+	store, err := a.OpenSecret(namespace)
+	if err != nil {
+		return before
+	}
+	shared, err := store.Get(ctx, sharedPasswordKey)
+	if err != nil {
+		return before
+	}
+	login, _ := values["login"].(string)
+	uid, _ := sb.Owner()
+	for _, pw := range appPasswords {
+		got, err := store.Get(ctx, pw.key)
+		if err != nil {
+			continue
+		}
+		if got != "" && got == shared && len(passwordAccounts(root, uid, pw.app, login)) > 0 {
+			before.known = shared
+		}
+		if got == "" && pw.on(values) {
+			before.missing = append(before.missing, pw)
+		}
+	}
+	return before
+}
+
+// on says the chart writes this app's key for these values.
+func (pw appPassword) on(values map[string]any) bool {
+	if !appEnabled(values, pw.app) {
+		return false
+	}
+	if pw.when == "" {
+		return true
+	}
+	on, _ := valueAt(values, pw.when)
+	return on == true
+}
+
+func (a *Applier) madePasswords(ctx context.Context, namespace string, sb *seedbox.Seedbox, root string, values map[string]any, before passwordsBefore) []AppPassword {
+	if len(before.missing) == 0 {
 		return nil
 	}
 	store, err := a.OpenSecret(namespace)
 	if err != nil {
 		return nil
 	}
-	var missing []appPassword
-	for _, pw := range appPasswords {
-		if !appEnabled(values, pw.app) {
-			continue
-		}
-		if pw.when != "" {
-			if on, _ := valueAt(values, pw.when); on != true {
-				continue
-			}
-		}
-		if got, err := store.Get(ctx, pw.key); err == nil && got == "" {
-			missing = append(missing, pw)
-		}
-	}
-	return missing
-}
-
-func (a *Applier) madePasswords(ctx context.Context, namespace string, sb *seedbox.Seedbox, root string, values map[string]any, missing []appPassword) []AppPassword {
-	if len(missing) == 0 {
-		return nil
-	}
-	store, err := a.OpenSecret(namespace)
+	shared, err := store.Get(ctx, sharedPasswordKey)
 	if err != nil {
 		return nil
 	}
 	login, _ := values["login"].(string)
 	uid, _ := sb.Owner()
 	var made []AppPassword
-	for _, pw := range missing {
+	for _, pw := range before.missing {
 		got, err := store.Get(ctx, pw.key)
 		if err != nil || got == "" {
 			continue
@@ -126,7 +159,10 @@ func (a *Applier) madePasswords(ctx context.Context, namespace string, sb *seedb
 			a.report().Detail(fmt.Sprintf("the password box made for %s opens none of its accounts", pw.name))
 			continue
 		}
-		made = append(made, AppPassword{App: pw.app, Name: pw.name, Login: strings.Join(accounts, " and "), Password: got})
+		made = append(made, AppPassword{
+			App: pw.app, Name: pw.name, Login: strings.Join(accounts, " and "), Password: got,
+			Shared: got == shared, Known: got == before.known,
+		})
 	}
 	return made
 }

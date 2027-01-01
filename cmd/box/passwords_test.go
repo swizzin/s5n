@@ -63,3 +63,27 @@ func TestEachPasswordIsShownOnceAndNeverLogged(t *testing.T) {
 		t.Errorf("the run log did not record that a password was shown:\n%s", body)
 	}
 }
+
+func TestTheAppPasswordIsPrintedOnceWithTheAppsThatTakeIt(t *testing.T) {
+	shared := func(name, login string, known bool) release.AppPassword {
+		return release.AppPassword{App: strings.ToLower(name), Name: name, Login: login, Password: "the-app-password", Shared: true, Known: known}
+	}
+	for _, c := range []struct {
+		name string
+		in   []release.AppPassword
+		want string
+	}{
+		{"one login", []release.AppPassword{shared("Jellyfin", "alice", false), shared("Emby", "alice", false), shared("Navidrome", "alice", false)},
+			"app password: the-app-password  (shown once, for Jellyfin, Emby and Navidrome as alice)\n"},
+		{"two logins", []release.AppPassword{shared("Jellyfin", "alice", false), shared("Calibre-Web", "admin and alice", false)},
+			"app password: the-app-password  (shown once, for Jellyfin as alice, Calibre-Web as admin and alice)\n"},
+		{"a later app", []release.AppPassword{shared("Navidrome", "alice", true)},
+			"app password: unchanged  (for Navidrome as alice)\n"},
+	} {
+		var screen bytes.Buffer
+		showAppPasswords(&say.Plain{W: &screen}, release.Result{Passwords: c.in})
+		if screen.String() != c.want {
+			t.Errorf("%s: printed %q, want %q", c.name, screen.String(), c.want)
+		}
+	}
+}

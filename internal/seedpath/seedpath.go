@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/swizzin/s5n/internal/homeguard"
+	"github.com/swizzin/s5n/internal/say"
 )
 
 // Host is the host filesystem's read side for path selection.
@@ -122,7 +123,7 @@ func LoginHomeSpan(host Resolver, users []homeguard.User, mounts []Mount) string
 		points = append(points, point)
 	}
 	sort.Strings(points)
-	return "login homes span " + joinAnd(points) + "; "
+	return "login homes span " + say.And(points) + "; "
 }
 
 // HomeFilesystem is the mount point of the filesystem holding path: its own
@@ -247,19 +248,6 @@ func ChooseHome(host Host, users []homeguard.User, mounts []Mount, name, home st
 		return fallback(why)
 	}
 	return Choice{Layout: Layout{Root: root, Reason: mount + " is its own filesystem and holds " + name + "'s home"}}, nil
-}
-
-// joinAnd joins two names with "and" and three or more with commas and "and".
-func joinAnd(names []string) string {
-	switch len(names) {
-	case 0:
-		return ""
-	case 1:
-		return names[0]
-	case 2:
-		return names[0] + " and " + names[1]
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // ValidName refuses a name that is not one directory name.
