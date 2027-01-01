@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,4 +283,12 @@ func anyString(v any) string {
 	}
 	walk(v)
 	return b.String()
+}
+
+func (s *fakeSecret) Change(_ context.Context, set map[string]string, drop ...string) error {
+	maps.Copy(s.data, set)
+	for _, key := range drop {
+		delete(s.data, key)
+	}
+	return nil
 }

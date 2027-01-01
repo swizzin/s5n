@@ -284,15 +284,12 @@ func (d *Decision) Apply(ctx context.Context, opts Options) (Result, error) {
 			return res, fmt.Errorf("read %s: %w", usersPath, err)
 		}
 	}
-	row, haveRow := db.Get(opts.Login)
+	_, haveRow := db.Get(opts.Login)
 	switch {
 	case opts.NewPassword:
-		digest, err := authelia.HashPassword(opts.Password)
-		if err != nil {
+		if err := putPassword(db, opts.Login, opts.Password); err != nil {
 			return res, err
 		}
-		row = authelia.User{Login: opts.Login, DisplayName: opts.Login, Password: digest, Groups: row.Groups}
-		db.Put(row)
 	case !haveRow:
 		return res, fmt.Errorf("%w: %s is not in %s, and this run supplied none; pass --password-file, or let configure generate one", ErrNoRow, opts.Login, authelia.UsersDBFile)
 	}

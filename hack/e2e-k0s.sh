@@ -474,12 +474,13 @@ fi
 # writes the grant and values and applies the bootstrap apps. No plan-only switch: the
 # table and the boot unit are this job's subject.
 # Transmission is added on amd64 only: the check below proves containerd confines its
-# daemon under the runner's loaded path profile, and arm64 runs none of it.
+# daemon under the runner's loaded path profile, and arm64 runs none of it. Navidrome and
+# Calibre-Web are for box chpasswd, which reaches both the same way on arm64.
 APPS="qbittorrent,sonarr,filebrowser"
 APPS_LOG="qbittorrent, sonarr, filebrowser"
 if [ "$(uname -m)" = x86_64 ]; then
-  APPS="${APPS},transmission"
-  APPS_LOG="${APPS_LOG}, transmission"
+  APPS="${APPS},transmission,navidrome,calibre-web"
+  APPS_LOG="${APPS_LOG}, transmission, navidrome, calibre-web"
 fi
 bootstrap_args=(bootstrap --yes
   --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$INSTALL_CHART"
@@ -1360,6 +1361,85 @@ if [ "$DUAL" = 1 ]; then
   code=$(curl_gw -o /dev/null -w '%{http_code}' "https://${DOMAIN}/sonarr/" || true)
   [ "$code" = 302 ] || { echo "over IPv4 an app page answers '${code}' after the IPv6 change, want 302"; fail=1; }
   echo "  302 at ${ADDRESS6}, at ${moved} and over IPv4"
+fi
+
+# ---- box chpasswd -------------------------------------------------------------
+# login_answers <password>: what the login page's API answers for the box's own account.
+login_answers() {
+  local body
+  body=$(python3 -c 'import json, sys
+print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' "$LOGIN" "$1")
+  curl_gw -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    --data "$body" "${@:2}" "https://${DOMAIN}/auth/api/firstfactor" 2>/dev/null || true
+}
+# session_answers: 200 while the browser that signed in first is still signed in.
+session_answers() {
+  curl_gw -o /dev/null -w '%{http_code}' -b "$WORK/browser" "https://${DOMAIN}/sonarr/" 2>/dev/null || true
+}
+log "box chpasswd: the new login works, the old one doesn't, and the browser stays signed in"
+login_answers "$(cat "$WORK/password")" -c "$WORK/browser" >/dev/null
+[ "$(session_answers)" = 200 ] || { echo "the browser never signed in, so the checks below prove nothing"; fail=1; }
+openssl rand -hex 16 >"$WORK/password-new"
+"$BOX" chpasswd --yes --password-file "$WORK/password-new" >"$WORK/chpasswd.txt" 2>&1 ||
+  { echo "box chpasswd failed:"; fail=1; }
+cat "$WORK/chpasswd.txt"
+if grep -qF "$(cat "$WORK/password-new")" "$WORK/chpasswd.txt"; then
+  echo "box printed a password it was given"; fail=1
+fi
+# One try: Authelia bans an account after three wrong passwords, and the ban would hide the answer.
+sleep 3
+code=$(login_answers "$(cat "$WORK/password-new")")
+[ "$code" = 200 ] || { echo "the new password answers ${code}"; fail=1; }
+code=$(login_answers "$(cat "$WORK/password")")
+[ "$code" = 401 ] || { echo "the old password answers ${code}, want 401"; fail=1; }
+code=$(session_answers)
+[ "$code" = 200 ] || { echo "the browser was signed out (${code})"; fail=1; }
+
+log "box chpasswd --sign-out: box makes the password, and the browser is signed out"
+"$BOX" chpasswd --yes --sign-out >"$WORK/chpasswd-out.txt" 2>&1 ||
+  { echo "box chpasswd --sign-out failed"; fail=1; }
+sed -n 's/^password: \([^ ]*\)  (shown once.*/\1/p' "$WORK/chpasswd-out.txt" >"$WORK/password"
+[ -s "$WORK/password" ] || { echo "box printed no password:"; cat "$WORK/chpasswd-out.txt"; fail=1; }
+code=""
+for _ in $(seq 1 30); do
+  code=$(session_answers)
+  [ "$code" = 302 ] && break
+  sleep 1
+done
+[ "$code" = 302 ] || { echo "the browser is still signed in (${code})"; fail=1; }
+code=$(login_answers "$(cat "$WORK/password")")
+[ "$code" = 200 ] || { echo "the password box made answers ${code}"; fail=1; }
+
+if [[ ",$APPS," == *,navidrome,* ]]; then
+  # app_answers navidrome|calibre-web <password>: a phone app's or an e-reader's sign-in, without the login.
+  app_answers() {
+    case "$1" in
+      navidrome) curl_gw "https://${DOMAIN}/navidrome/rest/ping?u=${LOGIN}&p=$2&v=1.16.1&c=e2e&f=json" 2>/dev/null |
+        grep -oE '"status":"(ok|failed)"' | cut -d'"' -f4 || true ;;
+      calibre-web) curl_gw -o /dev/null -w '%{http_code}' -u "${LOGIN}:$2" "https://${DOMAIN}/calibre-web/opds" 2>/dev/null |
+        sed 's/^200$/ok/' || true ;;
+    esac
+  }
+  app_key() { k -n "$NS" get secret s5n-keys -o jsonpath="{.data.$1}" | base64 -d; }
+  log "box chpasswd --apps: one new password in Navidrome and Calibre-Web"
+  for app in navidrome calibre-web; do
+    app_key "${app}-user-password" >"$WORK/old-${app}"
+    [ "$(app_answers "$app" "$(cat "$WORK/old-${app}")")" = ok ] ||
+      { echo "${app} doesn't take the password in the Secret, so the checks below prove nothing"; fail=1; }
+  done
+  "$BOX" chpasswd --apps --yes >"$WORK/chpasswd-apps.txt" 2>&1 ||
+    { echo "box chpasswd --apps failed"; fail=1; }
+  app_pw=$(sed -n 's/^app password: \([^ ]*\)  (shown once.*/\1/p' "$WORK/chpasswd-apps.txt")
+  sed "s/${app_pw:-no password}/<password>/" "$WORK/chpasswd-apps.txt"
+  [ -n "$app_pw" ] && [ "$(app_key app-password)" = "$app_pw" ] ||
+    { echo "box printed no app password, or the Secret has another"; fail=1; }
+  [ -z "$(app_key app-password-next)" ] || { echo "a finished run left app-password-next"; fail=1; }
+  for app in navidrome calibre-web; do
+    answer=$(app_answers "$app" "$app_pw")
+    [ "$answer" = ok ] || { echo "${app} answers '${answer}' to the new password"; fail=1; }
+    answer=$(app_answers "$app" "$(cat "$WORK/old-${app}")")
+    [ "$answer" != ok ] || { echo "${app} still takes the old password"; fail=1; }
+  done
 fi
 
 log "box status"

@@ -32,7 +32,6 @@ func showAppPasswords(out say.Reporter, res release.Result) {
 	}
 }
 
-// signIns is "Jellyfin and Emby as alice, Calibre-Web as admin".
 func signIns(passwords []release.AppPassword) string {
 	var logins []string
 	apps := map[string][]string{}

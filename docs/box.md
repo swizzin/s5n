@@ -499,13 +499,21 @@ the gate) and edits nothing else, on every start. It is also the container that 
 a proxy list the values no longer justify, and it runs whether or not the box names
 proxies at all.
 
-The person's Jellyfin password is shown once, on the run that made it: the chart generates
-it into the release Secret and box reads it back after that apply, so no values file and no
-later run carries it. The release Secret is its only copy, so a person who changes it in
-the app breaks nothing and a re-run never resets it. Emby's is the same rule and the same
-shape -- a key in the Secret, shown by the apply that made it -- and Calibre-Web's,
-Navidrome's and Deluge's desktop-client account follow it too; a migrated Emby keeps the
-accounts it had: its wizard flag is `config/system.xml`'s
+**A seedbox has two passwords (decided).** The login is kept only as a hash and never written
+into an app. The app password is for the accounts box makes in Jellyfin, Emby, Calibre-Web,
+Navidrome and Deluge's desktop client. It isn't the login because devices save it, and Deluge and
+Navidrome store it readably. The chart generates it as the Secret's `app-password`, and box prints
+it once.
+
+Each app's own key in the Secret is the password box believes that app has. It starts as the app
+password. An existing key is kept, so an update never changes a password.
+
+**`box chpasswd --apps` changes it in every installed app (decided),** after asking, because it
+replaces a password set in the app. Calibre-Web and Deluge take it at a restart. Emby and Navidrome
+need the current one, so box can't change a password it didn't set. An interrupted run can be run
+again: `app-password-next` holds the new password until every app has it.
+
+A migrated Emby keeps the accounts it had: its wizard flag is `config/system.xml`'s
 `IsStartupWizardCompleted`, and the chart's init
 container finds it complete, so it names nobody and writes no password over an
 account the source had. A person signs in to a migrated one with the account they
@@ -710,8 +718,9 @@ it has Redis, and box doesn't run one. Adding a user changes Authelia's rules, w
 a restart, so `adduser` (planned) signs every user out. A login expires after an hour
 idle; "remember me" keeps it for 30 days.
 
-**A password changes only through `box chpasswd` (decided, planned).** Root can set any
-user's password, and a user can set their own from their own box, in their own scope. The
+**The login's password changes only through `box chpasswd` (decided).** Browsers stay
+signed in. `--sign-out` restarts Authelia, which ends every session. Users changing their own is
+planned. The
 provider offers no self-service change and no reset, because Authelia allows those only
 after an emailed one-time code, and box asks for no mail server. A user who has
 forgotten their password asks root. Authelia still needs a notifier configured to start,
@@ -723,9 +732,8 @@ Proposed:
   their own namespace and nothing else. So the user's box hashes the password locally and
   leaves a request in the user's own namespace. A root-owned writer beside Authelia picks
   it up, maps the namespace to its login name from root's record, rewrites that one row
-  and deletes the request. Root's `chpasswd` takes the same path. With self-service off,
-  Authelia never writes the file itself, so the users file has one writer, and the
-  password never leaves the machine it was typed on.
+  and deletes the request. Root's `chpasswd` writes the file itself. With self-service off,
+  Authelia never writes it, and the password never leaves the machine it was typed on.
 - Unattended, a password comes from a file or stdin, never a flag (it would sit in shell
   history and `ps`), and none supplied means a generated one, printed once.
 
@@ -754,7 +762,9 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box bootstrap` | root | prepares the host: finds or installs the cluster, the platform layer, directories; then runs `configure` for root | D | built |
 | `box configure` | root, user | sets up a seedbox: domain, paths, apps, existing data, Plex claim | D | built |
 | `box adduser <name>` | root | creates the OS user and shell, the grant, and the namespace pieces above; then runs `configure` as that user | D | planned |
-| `box chpasswd [name]` | root, user | sets a login password: root for any user, a user for their own; asked for, or generated and shown once | D | planned |
+| `box chpasswd` | root | changes the login; `--sign-out` signs out all browsers | D | built |
+| `box chpasswd --apps` | root | changes the app password | D | built |
+| `box chpasswd <name>` | root, user | root for any user, a user for their own | D | planned |
 | `box deluser <name>` | root | removes that user's seedbox, with the same keep rules as `uninstall` | P | planned |
 | `box allow <app\|group>` | root | lets a seedbox run an app or a catalog group; `--instance` adds an Arr's second instance | D | built |
 | `box disallow <app\|group>` | root | takes an app back, turning it off; keeps its config, `--purge` deletes it | D | built |
@@ -1330,7 +1340,8 @@ itself — and the row it prints names the command that clears it:
   every chart object as field manager `box`, so Helm's server-side rollback applies as `helm`
   and conflicts with every field box owns, and a rollback that fails leaves the release with
   no deployed revision at all. `--server-side=false` is Helm's own three-way merge, which
-  leaves box's ownership alone.
+  leaves box's ownership alone. It also restores the Secret's old app
+  passwords. If you changed them since, run `sudo box chpasswd --apps` and enter the current one.
 - **Never `--force-conflicts`.** It makes the rollback succeed by taking box's fields for
   `helm`; the next `box apply` then fails with the same conflict, against `helm` rather than
   `box`.

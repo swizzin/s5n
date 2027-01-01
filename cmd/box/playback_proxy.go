@@ -31,7 +31,10 @@ type playbackHTTPDoer struct {
 	cfg       *rest.Config
 	namespace string
 	tunnel    playbackTunnel
-	err       error
+	// forwardAll sends every request through a port-forward. A NetworkPolicy never sees one
+	// (https://kubernetes.io/docs/reference/kubectl/generated/kubectl_port-forward/).
+	forwardAll bool
+	err        error
 
 	mu      sync.Mutex
 	tunnels []*probeTunnel
@@ -87,7 +90,7 @@ func (d *playbackHTTPDoer) Do(req *http.Request) (*http.Response, error) {
 	if d.transport == nil || d.base == nil {
 		return nil, fmt.Errorf("playback proxy: no Kubernetes client")
 	}
-	if req.Header.Get("Authorization") != "" {
+	if d.forwardAll || req.Header.Get("Authorization") != "" {
 		return d.forward(req)
 	}
 	target := req.URL.Host

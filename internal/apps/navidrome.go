@@ -191,3 +191,41 @@ func (n *Navidrome) asUser() *Client {
 	c.Header.Set("Remote-User", n.Login)
 	return &c
 }
+
+func (n *Navidrome) UseHTTP(h Doer) { n.client.HTTP = h }
+
+func (n *Navidrome) ChangePassword(ctx context.Context, current, next string) error {
+	id, err := n.signIn(ctx, current)
+	if err != nil {
+		return err
+	}
+	path := "/api/user/" + url.PathEscape(id)
+	var user map[string]any
+	if err := n.client.Get(ctx, path, &user); err != nil {
+		return err
+	}
+	user["currentPassword"], user["password"] = current, next
+	return n.client.Put(ctx, path, user, nil)
+}
+
+func (n *Navidrome) SignIn(ctx context.Context, password string) error {
+	_, err := n.signIn(ctx, password)
+	return err
+}
+
+func (n *Navidrome) signIn(ctx context.Context, password string) (string, error) {
+	n.client.Header.Del("X-ND-Authorization")
+	var out struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	err := n.client.Post(ctx, "/auth/login", map[string]string{"username": n.Login, "password": password}, &out)
+	if IsUnauthorized(err) {
+		return "", &LoginRejectedError{App: "navidrome", Username: n.Login}
+	}
+	if err != nil {
+		return "", err
+	}
+	n.client.Header.Set("X-ND-Authorization", "Bearer "+out.Token)
+	return out.ID, nil
+}

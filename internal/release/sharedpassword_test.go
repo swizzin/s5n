@@ -2,6 +2,7 @@ package release
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,9 +16,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
-	"sigs.k8s.io/yaml"
 )
 
 type lookupCluster struct{ client dynamic.Interface }
@@ -31,7 +32,6 @@ func (c lookupCluster) GetClientFor(apiVersion, kind string) (dynamic.Namespacea
 	return c.client.Resource(gv.WithResource(resource)), true, nil
 }
 
-// chartKeys is the Secret the real chart renders over the one a namespace holds.
 func chartKeys(t *testing.T, held map[string]string, on ...string) map[string]string {
 	t.Helper()
 	var objects []runtime.Object
@@ -69,7 +69,7 @@ func chartKeys(t *testing.T, held map[string]string, on ...string) map[string]st
 		t.Fatal(err)
 	}
 	keys := map[string]string{}
-	for _, key := range append([]string{sharedPasswordKey}, passwordKeys()...) {
+	for _, key := range append([]string{SharedPasswordKey}, passwordKeys()...) {
 		if v, ok := secret.Data[key]; ok {
 			keys[key] = string(v)
 		}
@@ -87,7 +87,7 @@ func passwordKeys() []string {
 
 func TestTheChartGivesEveryNewAccountOnePassword(t *testing.T) {
 	fresh := chartKeys(t, nil, "jellyfin", "emby", "calibre-web", "navidrome", "deluge")
-	shared := fresh[sharedPasswordKey]
+	shared := fresh[SharedPasswordKey]
 	if len(shared) != 24 || len(fresh) != 1+len(appPasswords) {
 		t.Fatalf("keys = %v, want one password of 24 characters under every key", fresh)
 	}
@@ -113,10 +113,10 @@ func TestTheChartKeepsThePasswordsABoxHas(t *testing.T) {
 	if got["jellyfin-user-password"] != "jellyfins-own" || got["deluge-thin-client-password"] != "deluges-own" {
 		t.Errorf("installing Navidrome changed another app's password: %v", got)
 	}
-	if got[sharedPasswordKey] == "" || got["navidrome-user-password"] != got[sharedPasswordKey] {
+	if got[SharedPasswordKey] == "" || got["navidrome-user-password"] != got[SharedPasswordKey] {
 		t.Errorf("Navidrome's password isn't the app password: %v", got)
 	}
-	held := map[string]string{sharedPasswordKey: "shared", "navidrome-user-password": "shared"}
+	held := map[string]string{SharedPasswordKey: "shared", "navidrome-user-password": "shared"}
 	if got := chartKeys(t, held, "navidrome", "emby"); got["emby-user-password"] != "shared" {
 		t.Errorf("Emby's password = %q, want the app password", got["emby-user-password"])
 	}
@@ -131,23 +131,26 @@ func TestTheAppPasswordIsKnownOnceAnAccountHasIt(t *testing.T) {
 	}{
 		{name: "a first app", held: map[string]string{}},
 		{name: "apps with passwords of their own", held: map[string]string{"calibre-web-user-password": "calibres-own"}},
-		{name: "an app that has it", held: map[string]string{sharedPasswordKey: "shared", "calibre-web-user-password": "shared"}, known: true},
-		{name: "an app that kept its own account", held: map[string]string{sharedPasswordKey: "shared", "calibre-web-user-password": "shared"}, marker: CarriedPassword},
-		{name: "no app left that has it", held: map[string]string{sharedPasswordKey: "shared"}},
+		{name: "an app that has it", held: map[string]string{SharedPasswordKey: "shared", "calibre-web-user-password": "shared"}, known: true},
+		{name: "an app that kept its own account", held: map[string]string{SharedPasswordKey: "shared", "calibre-web-user-password": "shared"}, marker: CarriedPassword},
+		{name: "no app left that has it", held: map[string]string{SharedPasswordKey: "shared"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f, secret := passwordBox(t, "calibre-web", "navidrome")
 			rewrite(t, f.grantPath, map[string]string{"puid: 1000": "puid: " + strconv.Itoa(os.Getuid())})
 			secret.data = c.held
-			secret.generate = map[string]string{sharedPasswordKey: "shared", "navidrome-user-password": "shared"}
+			secret.generate = map[string]string{SharedPasswordKey: "shared", "navidrome-user-password": "shared"}
 			if c.held["calibre-web-user-password"] == "" {
 				secret.generate["calibre-web-user-password"] = "shared"
 			}
-			if c.marker != "" {
+			if c.held["calibre-web-user-password"] != "" {
 				dir := filepath.Join(f.configPath, "calibre-web")
-				if err := os.MkdirAll(dir, 0o755); err != nil {
+				if err := errors.Join(os.MkdirAll(dir, 0o755), os.WriteFile(filepath.Join(dir, "app.db"), nil, 0o600)); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if c.marker != "" {
+				dir := filepath.Join(f.configPath, "calibre-web")
 				if err := os.WriteFile(filepath.Join(dir, PasswordMarker), []byte(c.marker), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -161,5 +164,43 @@ func TestTheAppPasswordIsKnownOnceAnAccountHasIt(t *testing.T) {
 				t.Errorf("Passwords = %+v, want Navidrome on the app password, known %v", res.Passwords, c.known)
 			}
 		})
+	}
+}
+
+func TestAnAppThatIsOffKeepsItsKey(t *testing.T) {
+	held := map[string]string{SharedPasswordKey: "new", "emby-user-password": "embys"}
+	if got := chartKeys(t, held, "navidrome"); got["emby-user-password"] != "embys" {
+		t.Errorf("Emby off: %v, want its key kept", got)
+	}
+	if got := chartKeys(t, held, "emby"); got["emby-user-password"] != "embys" {
+		t.Errorf("Emby on again: %v, want the password its account has", got)
+	}
+}
+
+func TestAnAppTurnedOnAgainIsGivenOnlyAPasswordItTakes(t *testing.T) {
+	for _, purged := range []bool{false, true} {
+		f, secret := passwordBox(t, "emby")
+		rewrite(t, f.grantPath, map[string]string{"puid: 1000": "puid: " + strconv.Itoa(os.Getuid())})
+		secret.data = map[string]string{SharedPasswordKey: "new", "emby-user-password": "old"}
+		secret.generate = map[string]string{"emby-user-password": "new"}
+		dir := filepath.Join(f.configPath, "emby")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if !purged {
+			if err := os.WriteFile(filepath.Join(dir, "users.db"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := f.apply(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := len(res.Passwords) == 1, purged; got != want {
+			t.Errorf("purged %v: Passwords = %+v", purged, res.Passwords)
+		}
+		if want := map[bool]string{false: "old", true: "new"}[purged]; secret.data["emby-user-password"] != want {
+			t.Errorf("purged %v: Emby's key = %q, want %q", purged, secret.data["emby-user-password"], want)
+		}
 	}
 }

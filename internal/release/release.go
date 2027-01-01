@@ -1000,7 +1000,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	// lookup. Read before the release: an absent key means this apply creates it.
 	// A failed read shows nothing, because printing a stored password later is the
 	// failure to avoid.
-	passwordNew := a.missingPasswords(ctx, namespace, sb, configRoot(vols), values)
+	passwordNew := a.missingPasswords(ctx, namespace, sb, configRoot(vols), deployed, values)
 
 	started := time.Now()
 	// The release is one row; revision and namespace are the log's (rule 5). The live

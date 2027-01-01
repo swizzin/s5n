@@ -1,0 +1,37 @@
+Change the login's password, or the app password with --apps.
+
+Usage:
+  sudo box chpasswd [flags]
+
+Options:
+  --apps
+        change the app password
+  --password-file <file>
+        read the new password from a file, or stdin with - (default: ask, or
+        generate one)
+  --sign-out
+        also sign out all browsers
+  --yes
+        do not ask
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+
+Examples:
+  # change the login
+  sudo box chpasswd
+
+  # change it and sign out all browsers
+  sudo box chpasswd --sign-out
+
+  # change the app password
+  sudo box chpasswd --apps
+
+Docs: https://s5n.swizzin.ltd/guides/passwords/

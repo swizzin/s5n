@@ -6,6 +6,7 @@ package release
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +26,7 @@ type chartSecret struct {
 
 func (s *chartSecret) Get(_ context.Context, key string) (string, error) {
 	if s.installed.upgrades > 0 {
-		if v, ok := s.generate[key]; ok {
+		if v, ok := s.generate[key]; ok && s.data[key] == "" {
 			s.data[key] = v
 		}
 	}
@@ -217,4 +218,12 @@ func TestOnlyAChartThatResetsPasswordsSaysSo(t *testing.T) {
 	if chart := testChart(t); chart.ResetsPasswords() {
 		t.Error("a chart without the init says it resets passwords")
 	}
+}
+
+func (s *chartSecret) Change(_ context.Context, set map[string]string, drop ...string) error {
+	maps.Copy(s.data, set)
+	for _, key := range drop {
+		delete(s.data, key)
+	}
+	return nil
 }

@@ -66,6 +66,7 @@ var commandLocks = map[string]boxlock.Mode{
 	// seedbox file: there is no config root to lock.
 	hostGuardCmd:  boxlock.ModeNone,
 	enableIPv6Cmd: boxlock.ModeWriter,
+	chpasswdCmd:   boxlock.ModeWriter,
 }
 
 // commandLockHost is the host a command's lock is taken on: this run's euid, root's
