@@ -292,7 +292,7 @@ func commandLockMode(command string, args []string) (boxlock.Mode, bool) {
 // grantFromArgs finds the grant a command will read: --grant or -grant, in
 // either spelling, last one wins. The default is the one root's commands use.
 func grantFromArgs(args []string) string {
-	return flagValue(args, "grant", seedbox.GrantPath("root"))
+	return flagValue(args, "grant", seedbox.DefaultFiles().Grant)
 }
 
 // flagValue finds one flag's value in the arguments, either dash count, bare or

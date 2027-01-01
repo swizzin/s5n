@@ -39,7 +39,7 @@ func addChpasswdFlags(fs *flag.FlagSet) chpasswdFlags {
 		passwordFile: fs.String("password-file", "", "read the new password from a file, or stdin with - (default: ask, or generate one)"),
 		yes:          fs.Bool("yes", false, "do not ask"),
 		plain:        fs.Bool("plain", false, "ask with plain line prompts, not forms"),
-		grant:        fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")"),
+		grant:        addGrantFlag(fs),
 		kubeconfig:   fs.String("kubeconfig", "", "use this kubeconfig and no other"),
 		record:       fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
 	}

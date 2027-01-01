@@ -84,7 +84,7 @@ type shellFlags struct {
 
 func addShellFlags(fs *flag.FlagSet) *shellFlags {
 	return &shellFlags{
-		grantPath:  fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")"),
+		grantPath:  addGrantFlag(fs),
 		kubeconfig: fs.String("kubeconfig", "", "use this kubeconfig and no other"),
 		repo:       fs.String("chart-repo", release.DefaultChartRepo, "the chart's OCI repository (default: "+release.DefaultChartRepo+")"),
 	}
