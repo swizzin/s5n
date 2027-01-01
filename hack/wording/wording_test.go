@@ -29,18 +29,8 @@ var notProse = regexp.MustCompile(`(?m)^\s*(#|-- )|^\s*(SELECT|INSERT|UPDATE|DEL
 const baselineFile = "testdata/baseline.txt"
 
 func TestWhatBoxPrints(t *testing.T) {
-	raw, err := os.ReadFile(baselineFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	baseline := map[string]bool{}
-	for line := range strings.Lines(string(raw)) {
-		baseline[strings.TrimSuffix(line, "\n")] = true
-	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	baseline := readBaseline(t, baselineFile)
+	root := repoRoot(t)
 	seen := map[string]bool{}
 	for _, path := range boxFiles(t, root) {
 		src, err := os.ReadFile(path)
@@ -67,11 +57,38 @@ func TestWhatBoxPrints(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatal("no string matched a rule, not even one in the baseline: the scan is broken")
 	}
+	checkBaselineUsed(t, baselineFile, baseline, seen)
+}
+
+func readBaseline(t *testing.T, file string) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := map[string]bool{}
+	for line := range strings.Lines(string(raw)) {
+		baseline[strings.TrimSuffix(line, "\n")] = true
+	}
+	return baseline
+}
+
+func checkBaselineUsed(t *testing.T, file string, baseline, seen map[string]bool) {
+	t.Helper()
 	for key := range baseline {
 		if !seen[key] {
-			t.Errorf("%s: this string is fixed or gone, so remove its line:\n\t%s", baselineFile, key)
+			t.Errorf("%s: this string is fixed or gone, so remove its line:\n\t%s", file, key)
 		}
 	}
+}
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
 }
 
 func boxFiles(t *testing.T, root string) []string {
