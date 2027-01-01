@@ -7,6 +7,8 @@ import (
 	"errors"
 	"image/png"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1533,5 +1535,16 @@ func TestApplyRemovesAFilterTheControllerRefuses(t *testing.T) {
 	}
 	if !removed {
 		t.Fatalf("the refused filter was left in the cluster: %v", f.cluster.deleted)
+	}
+}
+
+// An owner given by path, after the rename, fails here because the test isn't root (#275).
+func TestTheUsersFileGetsItsOwnerBeforeItsName(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can give the file away at any point")
+	}
+	path := filepath.Join(t.TempDir(), authelia.UsersDBFile)
+	if err := (LinuxHost{}).WriteFile(path, []byte("new"), 0o600); err != nil {
+		t.Errorf("WriteFile = %v, want the owner left to atomicfile", err)
 	}
 }
