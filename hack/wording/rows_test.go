@@ -25,53 +25,63 @@ func rowFault(fact string) (name, fix string) {
 		return "explaining word", "say what happened, and cut the reason"
 	}
 	for part := range strings.SplitSeq(fact, " · ") {
-		words := 0
-		for w := range strings.FieldsSeq(quotedCmd.ReplaceAllString(part, "x")) {
-			if hasWord.MatchString(w) {
-				words++
-			}
-		}
-		if words > rowWords {
+		if words(part) > rowWords {
 			return "long row", "say it in " + strconv.Itoa(rowWords) + " words or fewer"
 		}
 	}
 	return "", ""
 }
 
+func words(text string) int {
+	n := 0
+	for w := range strings.FieldsSeq(quotedCmd.ReplaceAllString(text, "x")) {
+		if hasWord.MatchString(w) {
+			n++
+		}
+	}
+	return n
+}
+
 func TestWhatRowsSay(t *testing.T) {
 	root := repoRoot(t)
-	packages := map[string][]string{}
-	for _, path := range boxFiles(t, root) {
-		packages[filepath.Dir(path)] = append(packages[filepath.Dir(path)], path)
-	}
+	fset := token.NewFileSet()
 	rows := 0
-	for _, paths := range packages {
-		fset := token.NewFileSet()
-		var files []*ast.File
-		for _, path := range paths {
-			f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatal(err)
-			}
-			files = append(files, f)
-		}
+	for _, files := range boxPackages(t, root, fset) {
 		for _, fact := range rowFacts(files) {
 			rows++
 			name, fix := rowFault(fact.text)
 			if name == "" {
 				continue
 			}
-			pos := fset.Position(fact.pos)
-			rel, err := filepath.Rel(root, pos.Filename)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Errorf("%s:%d: %s in a row box prints: %s\n\t%q", rel, pos.Line, name, fix, fact.text)
+			t.Errorf("%s: %s in a row box prints: %s\n\t%q", place(t, root, fset, fact.pos), name, fix, fact.text)
 		}
 	}
 	if rows < 100 {
 		t.Fatalf("found %d row facts in box: the scan is broken", rows)
 	}
+}
+
+func boxPackages(t *testing.T, root string, fset *token.FileSet) map[string][]*ast.File {
+	t.Helper()
+	packages := map[string][]*ast.File{}
+	for _, path := range boxFiles(t, root) {
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packages[filepath.Dir(path)] = append(packages[filepath.Dir(path)], f)
+	}
+	return packages
+}
+
+func place(t *testing.T, root string, fset *token.FileSet, at token.Pos) string {
+	t.Helper()
+	pos := fset.Position(at)
+	rel, err := filepath.Rel(root, pos.Filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rel + ":" + strconv.Itoa(pos.Line)
 }
 
 type rowFact struct {
@@ -87,6 +97,10 @@ type rowScan struct {
 }
 
 func rowFacts(files []*ast.File) []rowFact {
+	return facts(files, (*rowScan).scan)
+}
+
+func facts(files []*ast.File, scan func(*rowScan, *ast.FuncDecl)) []rowFact {
 	s := &rowScan{consts: map[string]ast.Expr{}, funcs: map[string]*ast.FuncDecl{}}
 	var bodies []*ast.FuncDecl
 	for _, f := range files {
@@ -100,14 +114,17 @@ func rowFacts(files []*ast.File) []rowFact {
 					bodies = append(bodies, d)
 				}
 			case *ast.GenDecl:
-				if d.Tok == token.CONST {
+				switch d.Tok {
+				case token.CONST:
 					s.addConsts(d)
+				case token.VAR:
+					bodies = append(bodies, &ast.FuncDecl{Body: &ast.BlockStmt{List: []ast.Stmt{&ast.DeclStmt{Decl: d}}}})
 				}
 			}
 		}
 	}
 	for _, fn := range bodies {
-		s.scan(fn)
+		scan(s, fn)
 	}
 	return s.facts
 }
