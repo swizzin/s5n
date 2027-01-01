@@ -171,6 +171,10 @@ dump() {
     k -n kube-system logs -l k8s-app=kube-dns --previous --tail=200 2>&1 || true
     echo "==> failure: CoreDNS logs (current)"
     k -n kube-system logs -l k8s-app=kube-dns --tail=200 2>&1 || true
+    echo "==> failure: kube-router's network file and logs (previous, current)"
+    cat /etc/cni/net.d/10-kuberouter.conflist 2>&1 || true
+    k -n kube-system logs -l k8s-app=kube-router --previous --tail=60 2>&1 || true
+    k -n kube-system logs -l k8s-app=kube-router --tail=60 2>&1 || true
     echo "==> failure: pods"
     k get pods -A -o wide 2>&1 || true
     echo "==> failure: recent ${NS} events"
@@ -529,13 +533,12 @@ if [ "$(uname -m)" = x86_64 ]; then
 fi
 
 # The arm64 leg gives the runner IPv6 first, so box installs a dual-stack cluster; amd64
-# stays IPv4 only. The peer is a network namespace, and the runner has no real IPv6, so
-# anything else is rejected at once.
+# installs IPv4 only and enables IPv6 later. The peer is a network namespace, and the
+# runner has no real IPv6, so anything else is rejected at once.
 DUAL=0
 ADDRESS6=2001:db8:1::10
 PEER6=2001:db8:2::2
-if [ "$(uname -m)" != x86_64 ]; then
-  DUAL=1
+give_ipv6() {
   log "IPv6 for this runner: ${ADDRESS6}, with a peer at ${PEER6}"
   uplink=$(ip -4 -o addr show to "$ADDRESS" | awk '{ print $2; exit }')
   [ -n "$uplink" ] || fatal "no link holds ${ADDRESS}"
@@ -563,6 +566,10 @@ while True:
     c.close()
 PY
   systemd-run -q --unit=e2e-ipv6-peer ip netns exec peer python3 "$WORK/peer.py"
+}
+if [ "$(uname -m)" != x86_64 ]; then
+  DUAL=1
+  give_ipv6
 fi
 
 log "box bootstrap --yes: k0s, the platform, and ${APPS_LOG}"
@@ -1157,6 +1164,68 @@ if [ "$HOP" = 1 ]; then
     { echo "the update did not move the release to ${CHART_VERSION}"; fail=1; }
 else
   log "the k0s hop: skipped, this tree has no earlier k0s release to hop from"
+fi
+
+# ---- IPv6 on a box installed without it ---------------------------------------
+if [ "$DUAL" = 0 ]; then
+  give_ipv6
+  enable_ipv6=("$BOX" enable-ipv6 --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES")
+  unit=/etc/systemd/system/k0scontroller.service
+  got_to() {
+    case "$1" in
+      files) grep -q "$ADDRESS6" "$unit" ;;
+      node) [[ "$(k get node -o jsonpath='{.items[*].status.addresses[*].address}' 2>/dev/null)" == *"$ADDRESS6"* ]] ;;
+    esac
+  }
+  # stop_ipv6 files|node: starts the command, stops it once it got there, and checks the box is on IPv4 only.
+  stop_ipv6() {
+    "${enable_ipv6[@]}" >"$WORK/ipv6-stopped.txt" 2>&1 &
+    enable_pid=$!
+    for _ in $(seq 1 900); do
+      if got_to "$1" || ! kill -0 "$enable_pid" 2>/dev/null; then break; fi
+      sleep 0.1
+    done
+    got_to "$1" || { cat "$WORK/ipv6-stopped.txt"; fatal "box enable-ipv6 never got to the ${1}"; }
+    "$BOX" status >"$WORK/ipv6-running.txt" 2>&1 || true
+    kill -TERM "$enable_pid"
+    stopped_code=0
+    wait "$enable_pid" || stopped_code=$?
+    cat "$WORK/ipv6-stopped.txt"
+    [ "$stopped_code" = 1 ] || { echo "the stopped run exited ${stopped_code}, want 1"; fail=1; }
+    grep -q "remains IPv4 only" "$WORK/ipv6-stopped.txt" ||
+      fatal "box did not say it remains IPv4 only"
+    grep -q "IPv6 .*enabling" "$WORK/ipv6-running.txt" ||
+      { echo "box status does not say IPv6 is being enabled:"; cat "$WORK/ipv6-running.txt"; fail=1; }
+    [ "$(k get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')" = "$ADDRESS" ] ||
+      { echo "the node is not back on ${ADDRESS} alone"; fail=1; }
+    if grep -rl "$ADDRESS6\|fd5a:" "$unit" /etc/k0s/k0s.yaml /etc/cni/net.d /etc/s5n/*guard*; then
+      echo "these files still name IPv6"
+      fail=1
+    fi
+    if k get pod -A -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIPs}{"\n"}{end}' | grep fd5a; then
+      echo "these pods still have an IPv6 address"
+      fail=1
+    fi
+  }
+  log "box enable-ipv6, stopped before k0s restarts, stays on IPv4 only"
+  k0s_pid=$(systemctl show k0scontroller -p MainPID --value)
+  stop_ipv6 files
+  [ "$(systemctl show k0scontroller -p MainPID --value)" = "$k0s_pid" ] ||
+    { echo "k0s restarted, though nothing had changed in it"; fail=1; }
+  log "box enable-ipv6, stopped halfway, goes back to IPv4 only"
+  stop_ipv6 node
+
+  log "box enable-ipv6"
+  enable_started=$SECONDS
+  "${enable_ipv6[@]}" >"$WORK/ipv6-on.txt" 2>&1 || { cat "$WORK/ipv6-on.txt"; fatal "box enable-ipv6 failed"; }
+  tail -n 15 "$WORK/ipv6-on.txt"
+  echo "  box enable-ipv6 took $((SECONDS - enable_started))s"
+  grep -qF "Add an AAAA record for ${DOMAIN} with ${ADDRESS6}" "$WORK/ipv6-on.txt" ||
+    { echo "box does not name the AAAA record"; fail=1; }
+  "${enable_ipv6[@]}" >"$WORK/ipv6-again.txt" 2>&1 || { echo "a second run failed"; fail=1; }
+  grep -q "IPv6 .*already enabled" "$WORK/ipv6-again.txt" ||
+    { echo "a second run does not say IPv6 is enabled:"; cat "$WORK/ipv6-again.txt"; fail=1; }
+  DUAL=1
 fi
 
 # ---- the two dials -----------------------------------------------------------

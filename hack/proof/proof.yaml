@@ -128,6 +128,11 @@ rows:
   - do: keep other processes on the server away from the apps
     run: [bootstrap]
     e2e: {k0s: "box host-guard probe as root, then as uid 65534"}
+  - do: enable IPv6 on a box installed without it
+    run: [enable-ipv6]
+    e2e: {k0s: "box enable-ipv6, stopped halfway, goes back to IPv4 only"}
+    unit: [internal/bootstrap TestEnableIPv6]
+    gap: a real IPv6 network
   - do: restart the server
     page: https://<domain>/
     gap: the whole box after a restart. Only the host guard's unit is restarted

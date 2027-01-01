@@ -329,6 +329,8 @@ func main() {
 		runAllowCommand(ctx, disallowCmd, args, false)
 	case migrateCmd:
 		runMigrate(ctx, args)
+	case enableIPv6Cmd:
+		runEnableIPv6(ctx, args)
 	case "host-guard":
 		runHostGuard(ctx, args)
 	default:
