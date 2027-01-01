@@ -616,7 +616,7 @@ func TestScheduleUpdatesSaysCronWhenThereIsNowhereToSchedule(t *testing.T) {
 	}
 	var screen bytes.Buffer
 	(&say.Plain{W: &screen}).ToFinish(follow)
-	want := "! to finish\n  updates  run this from cron every 15 minutes\n           $ box update --timer\n"
+	want := "! to finish\n  updates  run from cron every 15 minutes\n           $ box update --timer\n"
 	if screen.String() != want {
 		t.Fatalf("the block = %q, want %q", screen.String(), want)
 	}
@@ -647,8 +647,8 @@ func TestTheLastBlockIsTheGuardAndTheTimerInOneTable(t *testing.T) {
 	out.Rows(block)
 	out.ToFinish(finish)
 	want := "" +
-		"✓ host guard     on · restricts pod network access from the host\n" +
-		"· turn it off    set guard.host to off in box.yaml, then\n" +
+		"✓ host guard     on · restricts host access to pod networking\n" +
+		"· turn it off    set guard.host: off in box.yaml, then\n" +
 		"                 $ sudo box bootstrap\n" +
 		"✓ updates        on · checked every 1h\n" +
 		"· turn them off  set update.timer to off in box.yaml\n" +
@@ -712,7 +712,7 @@ func TestTheLastBlockWrapsUnderItsOwnColumn(t *testing.T) {
 		t.Fatalf("the first row does not carry its facts:\n%s", strings.Join(lines, "\n"))
 	}
 	col := strings.Repeat(" ", lipgloss.Width(lines[0][:at]))
-	if !containsLine(lines, col+"access from the host") {
+	if !containsLine(lines, col+"to pod networking") {
 		t.Errorf("the guard's fact does not wrap under its own column (column %d):\n%s", len(col), strings.Join(lines, "\n"))
 	}
 	if !containsLine(lines, col+"$ sudo box bootstrap") {

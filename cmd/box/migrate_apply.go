@@ -389,7 +389,7 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 				reportSwizzinRestart(out, rollbackUnits(opened))
 			}
 			if err != nil {
-				out.Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{"your apps and folders have moved, but s5n didn't finish starting", "see what is wrong, fix it, then run `sudo box apply`"}, Command: "sudo box status"}})
+				out.Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{"apps and folders moved", "s5n setup failed", "fix the problem, then run `sudo box apply`"}, Command: "sudo box status"}})
 			}
 			return err
 		},
@@ -846,7 +846,7 @@ func refuseDowngrades(out say.Reporter, versions []apply.AppVersion, allow bool,
 	}
 	out.Rows(rows)
 	if command == "" {
-		out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"to move anyway, run the same command with --yolo"}}})
+		out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"add --yolo to move anyway"}}})
 	} else {
 		commandLines(out, command+" --yolo")
 	}
@@ -1625,7 +1625,7 @@ func migrateRollback(ctx context.Context, file string, o *migrateApplyFlags, out
 			reportBackToSwizzin(out)
 			return nil
 		}
-		out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"source configs were not changed", "start the swizzin services again, nginx last"}}})
+		out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"source configs were not changed", "start swizzin's services again, nginx last"}}})
 		for _, cmd := range res.Restart {
 			commandLines(out, cmd)
 		}
@@ -1694,11 +1694,11 @@ func reportBackToSwizzin(out say.Reporter) {
 	out.Rows([]say.Row{{
 		Mark:  say.MarkNeeds,
 		Name:  sourceSwizzin,
-		Facts: []string{"s5n is still using ports 80 and 443", "turn it off and restart the server, and swizzin will start by itself"},
+		Facts: []string{"swizzin's ports in use by s5n", "turn s5n off, then reboot", "swizzin will start at boot"},
 	}})
 	commandLines(out, "sudo systemctl disable "+s5nUnits)
 	commandLines(out, "sudo reboot")
-	out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"to try again, run `sudo box migrate cutover`. You can do that now or after the restart"}}})
+	out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"try again now or after rebooting"}, Command: "sudo box migrate cutover"}})
 }
 
 var unitIsEnabled = func(unit string) bool {
@@ -1736,7 +1736,7 @@ func reportSwizzinRestart(out say.Reporter, units []string) {
 	out.Rows([]say.Row{{
 		Mark:  say.MarkNeeds,
 		Name:  "swizzin",
-		Facts: []string{"its services will start again at the next reboot", "turn them off for good"},
+		Facts: []string{"services will start again at reboot", "turn them off for good"},
 	}})
 	commandLines(out, "sudo systemctl disable "+strings.Join(units, " "))
 }

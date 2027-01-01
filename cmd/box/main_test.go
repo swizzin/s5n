@@ -596,7 +596,7 @@ func TestADryRunSaysWhereItStops(t *testing.T) {
 		t.Fatalf("row = %+v, want the dry-run note", row)
 	}
 	facts := strings.Join(row.Facts, " ")
-	for _, want := range []string{"the cluster", "platform", "seedbox", "stops"} {
+	for _, want := range []string{"stops here", "needs a cluster"} {
 		if !strings.Contains(facts, want) {
 			t.Fatalf("the note %q does not say %q", facts, want)
 		}

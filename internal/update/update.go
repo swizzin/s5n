@@ -169,9 +169,9 @@ func (b Broken) Sentence() string {
 // StartSentence is Sentence for an app that never ran on this box (#546).
 func (b Broken) StartSentence() string {
 	if b.Reason != "" {
-		return "couldn't start: its image can't be pulled (" + b.Reason + ")"
+		return "failed to start · image pull failed (" + b.Reason + ")"
 	}
-	return fmt.Sprintf("couldn't start: it crashed %d times", b.Restarts)
+	return fmt.Sprintf("failed to start · crashed %d times", b.Restarts)
 }
 
 func (b Broken) cause() string {
@@ -1008,9 +1008,9 @@ func (u *Updater) reportPlan(res Result, opts Options) {
 		detail := "no failed release is held above the installed one"
 		if res.Retried != "" && versionsEqual(res.Retried, res.Installed) {
 			// The hold is the failure the person is looking at, not a stale one.
-			line = fmt.Sprintf("nothing to retry: %s is installed and its update failed", res.Installed)
+			line = fmt.Sprintf("nothing to retry · %s is installed · update failed", res.Installed)
 			if step := res.state.LastStep; step != nil && step.Gate != "" && versionsEqual(step.To, res.Retried) {
-				line += " at its " + step.Gate + " gate"
+				line += " at the " + step.Gate + " gate"
 			}
 			detail = fmt.Sprintf("the failed update left %s deployed; a rollback puts one app back", res.Installed)
 		}
@@ -1038,13 +1038,13 @@ func reportPlanSteps(r say.Reporter, res Result) {
 		r.Detail("will restart: " + say.And(apps))
 	}
 	if res.restartsErr != nil {
-		r.Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{"box can't tell which other apps will restart", res.restartsErr.Error()}}})
+		r.Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{"other apps may restart", res.restartsErr.Error()}}})
 	}
 	if res.Retried != "" {
 		// The heading names the release; this row says why it is that one and
 		// not the newest published.
 		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{
-			fmt.Sprintf("%s %s failed to update on this box before; this run takes it", res.Name, res.Retried)}}})
+			fmt.Sprintf("%s %s failed before · will retry", res.Name, res.Retried)}}})
 	}
 	if len(res.Steps) > 1 {
 		rows := make([]say.Row, 0, len(res.Steps))
@@ -1078,7 +1078,7 @@ func reportPlanSteps(r say.Reporter, res Result) {
 				continue
 			}
 			held = append(held, say.Row{Mark: say.MarkNeeds, Name: app,
-				Facts: []string{"will update without a copy of its config"},
+				Facts: []string{"will update without a config copy"},
 				Why:   "if its new image fails, box has no copy to put back"})
 		}
 		for _, app := range step.Held {
@@ -1102,23 +1102,23 @@ func reportPlanRows(r say.Reporter, res Result, opts Options) {
 	var rows []say.Row
 	for _, skip := range res.Skips {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Facts: []string{
-			fmt.Sprintf("%s %s is out and needs box %s or newer: install it, or `box update` stays on %s", res.Name, skip.Version, skip.MinBox, res.Target)}})
+			fmt.Sprintf("%s %s needs box %s · staying on %s until then", res.Name, skip.Version, skip.MinBox, res.Target)}})
 	}
 	for _, bad := range res.Skipped {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Facts: []string{
-			fmt.Sprintf("%s %s failed to update on this box before; box takes it again when a newer release is out", res.Name, bad)}})
+			fmt.Sprintf("%s %s failed before · waiting for a newer release", res.Name, bad)}})
 	}
 	for _, warning := range res.pinWarnings {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Facts: []string{warning}})
 	}
 	if res.answerWaits {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: "AppArmor",
-			Facts:   []string{"the change failed on " + res.Installed + ". The timer will try it again with the next release"},
+			Facts:   []string{"failed on " + res.Installed, "will retry next release"},
 			Command: "sudo box update"})
 	}
 	for _, a := range res.pinsWait {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: a.App,
-			Facts:   []string{"the update to " + a.Tag + " failed. The timer will try again when that tag is rebuilt"},
+			Facts:   []string{"update to " + a.Tag + " failed", "will retry when rebuilt"},
 			Command: "sudo box update"})
 	}
 	playbackWarnings, playbackRows := playbackRows(res, opts)
@@ -1127,7 +1127,7 @@ func reportPlanRows(r say.Reporter, res Result, opts Options) {
 	}
 	rows = append(rows, playbackRows...)
 	if opts.Check {
-		rows = append(rows, say.Row{Mark: say.MarkNote, Facts: []string{"--check: nothing was written but the check time"}})
+		rows = append(rows, say.Row{Mark: say.MarkNote, Facts: []string{"--check: nothing changed"}})
 	}
 	r.Rows(rows)
 	for _, note := range res.pinNotes {
@@ -1308,7 +1308,7 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 	}
 	for _, app := range step.Moving {
 		if step.Images[app].Earlier {
-			r.Rows([]say.Row{{Mark: say.MarkNote, Name: app, Facts: []string{"already moved by an earlier update. box will keep the copy from before that"}}})
+			r.Rows([]say.Row{{Mark: say.MarkNote, Name: app, Facts: []string{"already updated · keeping the earlier copy"}}})
 		}
 	}
 	copied := step.Copied()
@@ -1408,7 +1408,7 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		change := step.Images[app]
 		r.Rows([]say.Row{{
 			Mark:    say.MarkNeeds,
-			Facts:   []string{fmt.Sprintf("%s is held on %s until a release ships a fixed image", app, change.Ran.Label())},
+			Facts:   []string{fmt.Sprintf("%s held at %s · waiting for a fixed release", app, change.Ran.Label())},
 			Command: "box status",
 		}})
 	}

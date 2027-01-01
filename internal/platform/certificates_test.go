@@ -1154,7 +1154,7 @@ func assertWarningsInHostOrder(t *testing.T, log string, results []CertificateRe
 		if row == "" {
 			t.Fatalf("missing the host row for %s:\n%s", res.Host, log)
 		}
-		if !strings.Contains(row, "http only: the certificate is not Ready (Issuing: waiting for HTTP-01 challenge) · the next run retries it") {
+		if !strings.Contains(row, "http only: certificate not ready (Issuing: waiting for HTTP-01 challenge) · the next run will retry") {
 			t.Fatalf("the host row for %s does not say why it is not served: %q", res.Host, row)
 		}
 		i := strings.Index(log, row)

@@ -20,7 +20,7 @@ func TestReporterRowsWrapUnderTheText(t *testing.T) {
 	r.Rows([]say.Row{
 		{Mark: say.MarkDone, Name: "box", Facts: []string{"0.6.0 → 0.6.1", "signature ok"}},
 		{Mark: say.MarkFailed, Name: "chart", Facts: []string{"can't read s5n 0.2.0 from the registry"}, Why: "it has no platform.yaml"},
-		{Mark: say.MarkNeeds, Facts: []string{"sonarr is held on 5.0.0.3041 until a release ships a fixed image"}, Command: "box status"},
+		{Mark: say.MarkNeeds, Facts: []string{"sonarr held at 5.0.0.3041-ls290 · waiting for a fixed release"}, Command: "box status"},
 	})
 	r.Close()
 
@@ -36,11 +36,11 @@ func TestReporterRowsWrapUnderTheText(t *testing.T) {
 		}
 	}
 	// Every line after the first starts in the facts column, not under the mark.
-	first := indexPrefix(lines, "! sonarr is held on 5.0.0.3041 until a release")
+	first := indexPrefix(lines, "! sonarr held at 5.0.0.3041-ls290")
 	if first < 0 {
 		t.Fatalf("the note did not start at its mark:\n%s", strings.Join(lines, "\n"))
 	}
-	if next := lines[first+1]; !strings.HasPrefix(next, "  image") {
+	if next := lines[first+1]; !strings.HasPrefix(next, "  release") {
 		t.Fatalf("the wrapped note does not hang under the text: %q\n%s", next, strings.Join(lines, "\n"))
 	}
 	for _, line := range lines {

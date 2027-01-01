@@ -168,7 +168,7 @@ func TestTheRunAfterTheSignInSwitchesJfaGoOn(t *testing.T) {
 	if _, err := f.apply(t); err != nil {
 		t.Fatalf("the run that proves the sign-in: %v\n%s", err, f.out)
 	}
-	if !strings.Contains(f.out.String(), "ready to switch on") {
+	if !strings.Contains(f.out.String(), "ready to turn on") {
 		t.Fatalf("the run that proved the sign-in did not say the next apply switches jfa-go on:\n%s", f.out)
 	}
 

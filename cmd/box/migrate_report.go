@@ -129,7 +129,7 @@ func appReportRows(p *plan.Plan, versions []apply.AppVersion) []report.Row {
 		case plan.CarryReference:
 			if app.Bulk != nil {
 				// The tree travels in the plan and not in the archive.
-				facts = append(facts, "carries its whole data", fmt.Sprintf("%s stays at %s on this host", space.Human(app.Bulk.Bytes), app.Bulk.Path))
+				facts = append(facts, "carries its whole data", fmt.Sprintf("%s stays at %s", space.Human(app.Bulk.Bytes), app.Bulk.Path))
 			}
 		}
 		rows = append(rows, report.Row{Name: name, Facts: facts})
@@ -154,7 +154,7 @@ func dataReportRows(p *plan.Plan) []report.Row {
 		}
 		rows = append(rows, report.Row{
 			Name:  "mount " + d.Mount,
-			Facts: []string{d.Root, "→ /data/" + d.Mount, "copies on import: hardlinks do not cross filesystems"},
+			Facts: []string{d.Root, "→ /data/" + d.Mount, "will copy on import, not hardlink"},
 		})
 	}
 	for _, m := range p.HomeMoves {

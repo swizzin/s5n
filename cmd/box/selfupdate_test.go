@@ -295,12 +295,12 @@ func TestUpdateNamesTheHeldRelease(t *testing.T) {
 		{
 			name:   "a newer box is held",
 			result: selfupdate.Result{From: "0.4.0", To: "0.5.0", Path: "/usr/local/bin/box", Held: true},
-			want:   "0.5.0 is out · --hold-box is set, so it is not installed",
+			want:   "0.5.0 is out · held by --hold-box",
 		},
 		{
 			name:   "nothing newer is out",
 			result: selfupdate.Result{From: "0.4.0", To: "0.4.0", Path: "/usr/local/bin/box"},
-			want:   "0.4.0 is the newest release · --hold-box is set, so box does not replace itself",
+			want:   "0.4.0 is the newest release · --hold-box is set",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -408,7 +408,7 @@ func TestRollbackBoxDoesNoChartWork(t *testing.T) {
 	if replaced != "/usr/local/bin/box" {
 		t.Fatalf("rollback put %q back, want the binary box runs from", replaced)
 	}
-	if want := "put the previous one back at /usr/local/bin/box"; !strings.Contains(transcript.String(), want) {
+	if want := "reverted to the previous version"; !strings.Contains(transcript.String(), want) {
 		t.Fatalf("transcript %q does not say %q", transcript.String(), want)
 	}
 }
@@ -464,7 +464,7 @@ func TestUpdateSkipsTheSelfUpdateForADevBuild(t *testing.T) {
 			if charts := runBox(t, b); charts != 1 {
 				t.Fatalf("the chart work ran %d times, want once: a development build still updates the seedbox", charts)
 			}
-			if want := "box does not replace itself"; !strings.Contains(transcript.String(), want) {
+			if want := "self-update off"; !strings.Contains(transcript.String(), want) {
 				t.Fatalf("transcript %q does not say %q", transcript.String(), want)
 			}
 		})

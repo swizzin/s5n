@@ -723,7 +723,7 @@ func TestAnAppWithNoSnapshotIsMovedWithoutACopy(t *testing.T) {
 	if len(h.snaps.takes) != 1 || !reflect.DeepEqual(h.snaps.takes[0].apps, []string{"radarr"}) {
 		t.Fatalf("takes = %+v, want one copy of radarr", h.snaps.takes)
 	}
-	if !strings.Contains(h.out.String(), "will update without a copy of its config") {
+	if !strings.Contains(h.out.String(), "will update without a config copy") {
 		t.Fatalf("the plan does not mark sonarr as uncopied:\n%s", h.out)
 	}
 }
@@ -1123,7 +1123,7 @@ func TestACrashloopRollsTheAppBackAndTheUpdateContinues(t *testing.T) {
 	for _, want := range []string{
 		"✗ radarr         crashed 3 times on the new image",
 		"✓ radarr         rolled back to 7.0.0 · its " + h.now.In(time.Local).Format("15:04") + " snapshot",
-		"! radarr is held on 7.0.0 until a release ships a fixed image",
+		"! radarr held at 7.0.0 · waiting for a fixed release",
 		"  $ box status",
 	} {
 		if !strings.Contains(h.out.String(), want) {
@@ -1826,7 +1826,7 @@ func TestTheNextRunSkipsAFailedRelease(t *testing.T) {
 	if !reflect.DeepEqual(res.Skipped, []string{"0.5.0"}) {
 		t.Fatalf("Skipped = %v, want the release that failed", res.Skipped)
 	}
-	if !strings.Contains(h.out.String(), "s5n 0.5.0 failed to update on this box before") {
+	if !strings.Contains(h.out.String(), "s5n 0.5.0 failed before · waiting for a newer release") {
 		t.Fatalf("the skipped release is not named:\n%s", h.out)
 	}
 	if len(h.app.calls) != 0 {
@@ -1868,7 +1868,7 @@ func TestAMinBoxSkipIsNamed(t *testing.T) {
 	if len(res.Skips) != 1 || res.Skips[0].Version != "0.7.0" {
 		t.Fatalf("Skips = %+v, want 0.7.0", res.Skips)
 	}
-	if !strings.Contains(h.out.String(), "s5n 0.7.0 is out and needs box 9.0.0 or newer") {
+	if !strings.Contains(h.out.String(), "s5n 0.7.0 needs box 9.0.0 · staying on 0.4.0 until then") {
 		t.Fatalf("the skipped release is not named:\n%s", h.out)
 	}
 }
@@ -1905,7 +1905,7 @@ func TestCheckWritesOnlyTheCheckTime(t *testing.T) {
 	if !reflect.DeepEqual(h.state.state.Failed, []string{"0.3.5"}) {
 		t.Fatalf("Failed = %v, --check rewrote it", h.state.state.Failed)
 	}
-	if !strings.Contains(h.out.String(), "--check: nothing was written but the check time") {
+	if !strings.Contains(h.out.String(), "--check: nothing changed") {
 		t.Fatalf("--check does not say it wrote nothing:\n%s", h.out)
 	}
 }
@@ -2376,7 +2376,7 @@ func TestARetryTakesNoCopyOfAnAppAlreadyMoved(t *testing.T) {
 	if _, err := h.run(t, false); err != nil {
 		t.Fatalf("update: %v\n%s", err, h.out)
 	}
-	if !strings.Contains(h.out.String(), "already moved by an earlier update") {
+	if !strings.Contains(h.out.String(), "already updated · keeping the earlier copy") {
 		t.Errorf("the update does not say why it takes no copy:\n%s", h.out)
 	}
 	if len(h.app.calls) == 0 || len(h.snaps.takes) != 0 || len(h.scales()) != 0 {

@@ -961,8 +961,8 @@ func TestTheLoginKeyRowSaysWhatItIsAndHowToCopyIt(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{
 		"! login key",
-		"encrypts",
-		"every account",
+		"back this up",
+		"losing it resets every account",
 		"$ (umask 077; sudo kubectl -n s5n-system get secret s5n-authelia -o yaml > s5n-authelia.yaml)",
 	} {
 		if !strings.Contains(text, want) {

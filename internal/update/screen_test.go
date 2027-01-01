@@ -55,7 +55,7 @@ func TestTheUpdateScreenIsTheReference(t *testing.T) {
 		"✗ sonarr         crashed 3 times on the new image",
 		"✓ sonarr         rolled back to 5.0.0 · its " + snapshotAt + " snapshot",
 		"✓ wiring         34 checks · 12s",
-		"! sonarr is held on 5.0.0 until a release ships a fixed image",
+		"! sonarr held at 5.0.0 · waiting for a fixed release",
 		"  $ box status",
 		"",
 	}, "\n")

@@ -397,7 +397,7 @@ func TestTheTimerTriesAFailedPinMoveOnce(t *testing.T) {
 			if len(h.snaps.takes) != 1 || len(h.app.calls) != applies {
 				t.Fatalf("copied %d times and applied %d more times, want one copy and no apply", len(h.snaps.takes), len(h.app.calls)-applies)
 			}
-			if !strings.Contains(h.out.String(), "the update to 5.0 failed. The timer will try again when that tag is rebuilt") {
+			if !strings.Contains(h.out.String(), "update to 5.0 failed · will retry when rebuilt") {
 				t.Errorf("the run doesn't say sonarr waits:\n%s", h.out)
 			}
 			if recorded != "" && store.pins[0].Digest != recorded {

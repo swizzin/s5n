@@ -67,7 +67,7 @@ func (b *boxUpdate) run(ctx context.Context) (bool, error) {
 	if release.IsDevVersion(b.Options.Version) {
 		// A development build refuses by name as a line, not an error, and the
 		// chart work runs either way.
-		b.Out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{fmt.Sprintf("this is a development build of box (version %q), so there is no released version to compare it with: box does not replace itself", b.Options.Version)}}})
+		b.Out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"development build " + b.Options.Version, "self-update off"}}})
 		return true, nil
 	}
 	if selfupdate.Reexecuted(b.Options.Version) {
@@ -98,7 +98,7 @@ func (b *boxUpdate) rollback() error {
 	if err := b.Rollback(path); err != nil {
 		return err
 	}
-	b.Out.Rows([]say.Row{{Mark: say.MarkDone, Name: boxName, Facts: []string{"put the previous one back at " + path}, Command: "box version"}})
+	b.Out.Rows([]say.Row{{Mark: say.MarkDone, Name: boxName, Facts: []string{"reverted to the previous version"}, Command: "box version"}})
 	return nil
 }
 
@@ -134,9 +134,9 @@ func (b *boxUpdate) updateAsRoot(ctx context.Context) (bool, error) {
 		// A hold says so on every run: the operator set it, and a silent run
 		// reads as one that found nothing newer.
 		if result.To != result.From {
-			b.Out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{result.To + " is out", "--hold-box is set, so it is not installed"}}})
+			b.Out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{result.To + " is out", "held by --hold-box"}}})
 		} else {
-			b.Out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{result.From + " is the newest release", "--hold-box is set, so box does not replace itself"}}})
+			b.Out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{result.From + " is the newest release", "--hold-box is set"}}})
 		}
 		return true, nil
 	}

@@ -82,7 +82,7 @@ func TestThePlanSaysWhenItCannotTellWhatRestarts(t *testing.T) {
 	if _, err := p.check(t); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(p.out.String(), "box can't tell which other apps will restart") {
+	if !strings.Contains(p.out.String(), "other apps may restart") {
 		t.Fatalf("plan:\n%s", p.out)
 	}
 }

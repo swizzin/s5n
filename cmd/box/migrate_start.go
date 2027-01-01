@@ -150,24 +150,24 @@ func (s startWithout) report(off []offApp) {
 
 func (s startWithout) row(o offApp) say.Row {
 	row := say.Row{Mark: say.MarkNeeds, Name: o.Name, State: stateOff, Facts: []string{o.Broken.StartSentence()},
-		Why:     "its settings are kept · find out why it didn't start, then turn it on",
+		Why:     "settings kept · fix the problem, then turn it on",
 		Command: "sudo box " + installCmd + " " + o.App}
 	if suffix, ok := strings.CutPrefix(o.Name, o.App+"-"); ok {
 		row.Command += " --instance " + suffix
 	}
 	if len(o.Needs) > 0 {
 		needs := strings.Join(o.Needs, " and ")
-		row.Facts = []string{"it needs " + needs + ", which couldn't start"}
-		row.Why = "its settings are kept · turn it on after " + needs
+		row.Facts = []string{"needs " + needs + " · " + needs + " failed to start"}
+		row.Why = "settings kept · turn it on after " + needs
 		return row
 	}
 	if len(o.Log) > 0 {
-		row.Why = "its settings are kept · its last log lines are below · fix it, then turn it on"
+		row.Why = "settings kept · last log lines below · fix it, then turn it on"
 	}
 	for _, v := range s.versions {
 		if v.App == o.Name && v.Downgrade() {
-			row.Facts = []string{fmt.Sprintf("couldn't start: s5n has %s, and its settings are from %s", v.Box, v.Source)}
-			row.Why = fmt.Sprintf("its settings are kept · turn it on once s5n has %s or newer", v.Source)
+			row.Facts = []string{fmt.Sprintf("failed to start · settings are from %s · s5n has %s", v.Source, v.Box)}
+			row.Why = fmt.Sprintf("settings kept · turn it on once s5n has %s or newer", v.Source)
 		}
 	}
 	return row

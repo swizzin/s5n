@@ -2779,7 +2779,7 @@ migrate_box() {
   # The data root and the two directories the run renames into box's layout.
   grep -qE '^  root +/.*' "$WORK/report-rows.txt" ||
     { echo "the report does not name the data root:"; sed -n '/^data$/,/^$/p' "$report"; fail=1; }
-  grep -qE "^  mount ${MIGRATE_SECOND_MOUNT} +${MIGRATE_SECOND_DIR}/Movies · → /data/${MIGRATE_SECOND_MOUNT} · copies on import" "$WORK/report-rows.txt" ||
+  grep -qE "^  mount ${MIGRATE_SECOND_MOUNT} +${MIGRATE_SECOND_DIR}/Movies · → /data/${MIGRATE_SECOND_MOUNT} · will copy on import, not hardlink" "$WORK/report-rows.txt" ||
     { echo "the report does not name the second-filesystem mount:"; sed -n '/^data$/,/^$/p' "$report"; fail=1; }
   grep -qE '^  renames +Downloads → downloads · library → media$' "$WORK/report-rows.txt" ||
     { echo "the report does not name the two directories the run renames:"; sed -n '/^data$/,/^$/p' "$report"; fail=1; }
@@ -2834,9 +2834,9 @@ migrate_box() {
     # apps row counts the whole of it.
     grep -qF -- "carried Preferences.xml and its databases; its whole data (" "$WORK/report-rows.txt" ||
       { echo "the report does not say what Plex's snapshot carries:"; grep -E "^  plex " "$WORK/report-rows.txt" || true; fail=1; }
-    grep -qE "^  plex +.*carries its whole data · [0-9.]+ (bytes|KiB|MiB|GiB) stays at ${plex_source} on this host$" "$WORK/report-rows.txt" ||
+    grep -qE "^  plex +.*carries its whole data · [0-9.]+ (bytes|KiB|MiB|GiB) stays at ${plex_source}$" "$WORK/report-rows.txt" ||
       { echo "the apps row does not say how much of Plex stays where:"; grep -E "^  plex " "$WORK/report-rows.txt" || true; fail=1; }
-    if grep -qF "stays at ${plex_source} on this host" "$WORK/cutover.txt"; then
+    if grep -qF "stays at ${plex_source}" "$WORK/cutover.txt"; then
       echo "the cutover put the note about Plex's data on the screen, and the report is the page that holds it"; fail=1
     fi
     echo "  plex: $(du -sb "$plex_source" | cut -f1) bytes of config tree stayed on this host, the snapshot is $(stat -c %s "$snapshot") bytes"
@@ -2962,7 +2962,7 @@ migrate_box() {
   cat "$WORK/apply-downgrade.txt"
   grep -qE '^✗ sonarr +9\.9\.9 → 5\.0$' "$WORK/apply-downgrade.txt" ||
     { echo "the refusal does not name the app and both versions:"; tail -12 "$WORK/apply-downgrade.txt"; fail=1; }
-  grep -qE "^ +s5n's version is older, so it may not start$" "$WORK/apply-downgrade.txt" ||
+  grep -qE "^ +s5n's version is older · may not start$" "$WORK/apply-downgrade.txt" ||
     { echo "the refusal does not say what is wrong"; tail -12 "$WORK/apply-downgrade.txt"; fail=1; }
   grep -qE '^  \$ box migrate apply ' "$WORK/apply-downgrade.txt" ||
     { echo "the refusal does not print the command that runs it anyway:"; tail -12 "$WORK/apply-downgrade.txt"; fail=1; }
@@ -3059,7 +3059,7 @@ migrate_box() {
   grep -qE '^  qbittorrent +[0-9.]+ (KiB|MiB|GiB) +5\.3( {2,}|$| → [0-9][0-9.]*  ↑)' "$WORK/apply-migrate-rows.txt" ||
     { echo "the confirm does not show qBittorrent's version, or its move up:";
       grep -E "^  qbittorrent" "$WORK/apply-migrate-rows.txt" | head -3; fail=1; }
-  grep -qE "^  ! sonarr +9\.9\.9 → [0-9][0-9.]* · s5n's version is older, so it may not start$" "$WORK/apply-migrate-rows.txt" ||
+  grep -qE "^  ! sonarr +9\.9\.9 → [0-9][0-9.]* · s5n's version is older · may not start$" "$WORK/apply-migrate-rows.txt" ||
     { echo "--yolo did not carry the downgrade as a row that needs the operator:";
       grep -E "^  ! " "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
   # The page carries the same column the confirm showed.

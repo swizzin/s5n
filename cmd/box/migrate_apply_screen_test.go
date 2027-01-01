@@ -171,7 +171,7 @@ func TestTheRunWritesItsOwnPage(t *testing.T) {
 	for _, want := range []string{
 		"s5n migration report · final · " + filepath.Base(snapshot),
 		"\nsummary\n  apps              6\n",
-		"\napps\n  autobrr      9.0 GiB · 2 addresses · account \"the-source-owner\" becomes s5n\n",
+		"\napps\n  autobrr      9.0 GiB · 2 addresses · account \"the-source-owner\" becomes s5n ·\n               sign in with your box login\n",
 		"\nnot migrated\n  cert-manager  cert-manager\n  ci            qbt-ci-20261123-044730\n",
 	} {
 		if !strings.Contains(string(text), want) {

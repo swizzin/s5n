@@ -363,13 +363,15 @@ func installGuardFor(ctx context.Context, host guardHost, on bool, record string
 func guardUnitRow(record string) say.Row {
 	return say.Row{
 		Mark:    say.MarkNeeds,
-		Facts:   []string{"the host guard will not survive a reboot"},
+		Facts:   []string{"host guard will stop at reboot"},
 		Command: "box host-guard load --record " + record,
 	}
 }
 
 // guardRowName is the guard's name in every row box prints about it.
 const guardRowName = "host guard"
+
+const guardEffect = "restricts host access to pod networking"
 
 // sudoBootstrap is the command that answers the guard's question again: root's,
 // because the guard writes the host's packet filter.
@@ -389,8 +391,8 @@ func guardSummary(confPath, statePath string) ([]say.Row, bool) {
 		return nil, false
 	}
 	return []say.Row{
-		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", "restricts pod network access from the host"}},
-		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in " + hostconf.FileName + ", then"}, Command: sudoBootstrap},
+		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", guardEffect}},
+		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host: off in " + hostconf.FileName + ", then"}, Command: sudoBootstrap},
 	}, true
 }
 

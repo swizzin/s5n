@@ -66,7 +66,7 @@ func TestUnitBoxLeavesANewerInstalledBox(t *testing.T) {
 	if asked.Path != "/usr/local/bin/box" || asked.Version != "0.7.0" {
 		t.Fatalf("the install was asked for %+v", asked)
 	}
-	want := "· box            0.7.1 is newer, so it runs from /usr/local/bin/box\n"
+	want := "· box            using the newer 0.7.1 at /usr/local/bin/box\n"
 	if !strings.Contains(buf.String(), want) {
 		t.Fatalf("the row is not %q:\n%s", want, buf.String())
 	}

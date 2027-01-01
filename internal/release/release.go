@@ -1067,7 +1067,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	for _, hold := range heldOff {
 		if hold.proved(receipt) {
 			r.Rows([]say.Row{{Mark: say.MarkNeeds, Name: hold.app, State: "waiting",
-				Facts: []string{"ready to switch on: " + hold.step + " is ok"}, Command: applyCommand}})
+				Facts: []string{"ready to turn on"}, Command: applyCommand}})
 		}
 	}
 	if receipt.Status != "ok" {

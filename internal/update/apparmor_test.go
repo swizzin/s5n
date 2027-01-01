@@ -171,7 +171,7 @@ func TestACheckWithAChangedGrantAnswerAppliesNothing(t *testing.T) {
 	if len(h.app.calls) != 0 || h.confirm.asks != 0 || len(h.scales()) != 0 || len(h.snaps.takes) != 0 {
 		t.Fatalf("--check wrote: applies=%d asks=%d scales=%v snapshots=%d", len(h.app.calls), h.confirm.asks, h.scales(), len(h.snaps.takes))
 	}
-	if !strings.Contains(h.out.String(), "--check: nothing was written but the check time") {
+	if !strings.Contains(h.out.String(), "--check: nothing changed") {
 		t.Fatalf("the check output does not say nothing was written:\n%s", h.out)
 	}
 }
@@ -260,7 +260,7 @@ func TestTheTimerTriesAFailedAppArmorChangeOncePerRelease(t *testing.T) {
 		if err != nil || !res.Current {
 			t.Fatalf("current %v, err %v; want a quiet check", res.Current, err)
 		}
-		if !strings.Contains(p.out.String(), "the change failed on 0.4.0") {
+		if !strings.Contains(p.out.String(), "failed on 0.4.0 · will retry next release") {
 			t.Fatalf("the pending change is not shown:\n%s", p.out)
 		}
 	}
@@ -361,7 +361,7 @@ func movedOnce(t *testing.T, p *playbackHarness, app string) {
 	if stops := strings.Count(strings.Join(p.scales(), " "), app+"=0"); stops != 1 || len(p.snaps.takes) != 1 {
 		t.Fatalf("%s stopped %d times and was copied %d times over three runs, want once\n%s", app, stops, len(p.snaps.takes), p.out)
 	}
-	if p.state.state.AppArmorFailed != "0.4.0" || !strings.Contains(p.out.String(), "the change failed on 0.4.0") {
+	if p.state.state.AppArmorFailed != "0.4.0" || !strings.Contains(p.out.String(), "failed on 0.4.0 · will retry next release") {
 		t.Fatalf("AppArmorFailed = %q; want the change still waiting, and said\n%s", p.state.state.AppArmorFailed, p.out)
 	}
 }

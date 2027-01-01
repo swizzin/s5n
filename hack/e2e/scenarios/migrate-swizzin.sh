@@ -551,7 +551,7 @@ EOF
     { echo "rollback reported no reversed renames"; fail=1; }
   grep -qF "removed link: /home/alice/data" "$WORK/rollback.txt" ||
     { echo "rollback did not remove the ~/data link"; fail=1; }
-  grep -qF 'start the swizzin services again, nginx last' "$WORK/rollback.txt" ||
+  grep -qF "start swizzin's services again, nginx last" "$WORK/rollback.txt" ||
     { echo "rollback did not print the source restart suggestion"; fail=1; }
   for file in /home/alice/Media/TV/show.mkv /home/alice/torrents/qbittorrent/show.mkv \
               /home/alice/rtorrent/Show/episode.mkv; do
@@ -601,7 +601,7 @@ EOF
   migrate_assert_ready "$CTX" qbittorrent sonarr rtorrent || { fail=1; return 0; }
 
   # Navidrome can't start, so the migration turned it off, kept its settings and finished.
-  grep -qE '^! navidrome +off +couldn.t start: it crashed [0-9]+ times' "$WORK/apply.txt" ||
+  grep -qE '^! navidrome +off +failed to start · crashed [0-9]+ times' "$WORK/apply.txt" ||
     { echo "the apply does not say that Navidrome is off:"; grep -n navidrome "$WORK/apply.txt" | head; fail=1; }
   grep -qF '$ sudo box install navidrome' "$WORK/apply.txt" ||
     { echo "the apply does not say how to turn Navidrome on"; fail=1; }

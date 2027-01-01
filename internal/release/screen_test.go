@@ -195,7 +195,7 @@ func TestARehearsalSaysItsPendingRowsAreTheRealRuns(t *testing.T) {
 		"✓ wiring         2 checks · 12s",
 		"! tautulli/plex  pending",
 		"                 claim it at https://plex.tv/claim",
-		"· rehearsal · pending rows clear on the real run",
+		"· rehearsal · the real run finishes pending checks",
 		"",
 	}, "\n")
 	if got := out.String(); got != want {

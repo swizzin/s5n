@@ -494,14 +494,14 @@ func TestStatusWiring(t *testing.T) {
 					{Name: "sabnzbd/servers", Result: "pending"},
 				}
 			},
-			want: "! wiring         pending Nov 30 03:14, 3 checks wait on a person",
+			want: "! wiring         3 checks waiting for you · ran Nov 30 03:14",
 		},
 		{
 			name: "one check that waits on a person reads singular",
 			edit: func(f *statusFacts) {
 				f.Wiring.Steps = []wiring.Step{{Name: "plex/claim", Result: "pending"}}
 			},
-			want: "! wiring         pending Nov 30 03:14, 1 check waits on a person",
+			want: "! wiring         1 check waiting for you · ran Nov 30 03:14",
 		},
 		{
 			name: "a failed run names the check it stopped at",

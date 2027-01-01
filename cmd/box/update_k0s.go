@@ -53,6 +53,6 @@ func (c trimCheck) row() (say.Row, bool) {
 	return say.Row{
 		Mark:  string(say.Install),
 		Name:  k0sRowName,
-		Facts: []string{"this update would turn off " + k0sDisabledPhrase(), "and close the kube-router and kube-proxy metrics"},
+		Facts: []string{"will turn off " + k0sDisabledPhrase(), "will close kube-router and kube-proxy metrics"},
 	}, true
 }

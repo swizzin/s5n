@@ -26,13 +26,13 @@ func TestConfirmScreenAndReportListDataRoots(t *testing.T) {
 			grouped.WriteString(row.Name + " " + strings.Join(row.Facts, " ") + "\n")
 		}
 	}
-	for _, want := range []string{"/srv → /data", "/mnt/disk2 → /data/disk2", "copy on import", "the data root is /srv"} {
+	for _, want := range []string{"/srv → /data", "/mnt/disk2 → /data/disk2", "will copy on import, not hardlink", "the data root is /srv"} {
 		if !strings.Contains(grouped.String(), want) {
 			t.Errorf("the confirm screen does not say %q:\n%s", want, grouped.String())
 		}
 	}
 	text := s.Report("final", "/x/migrate-final.tar.gz", time.Now().UTC(), "test").Text()
-	for _, want := range []string{"/srv", "/mnt/disk2", "/data/disk2", "copy on import", "the data root is /srv"} {
+	for _, want := range []string{"/srv", "/mnt/disk2", "/data/disk2", "will copy on import, not hardlink", "the data root is /srv"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the apply report does not say %q:\n%s", want, text)
 		}

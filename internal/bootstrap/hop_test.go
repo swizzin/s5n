@@ -453,7 +453,7 @@ func TestAK0sThatDoesNotStopIsNotBack(t *testing.T) {
 			f.failStart, f.staysUp = true, true
 			before := f.stateFiles(t)
 			res, err := f.hop(t, f.newTag)
-			if err == nil || res.Restored {
+			if err == nil || res.Restored || !res.RollbackFailed {
 				t.Errorf("a k0s that did not stop: %+v, %v", res, err)
 			}
 			if got := f.stateFiles(t); !maps.Equal(got, before) {
@@ -468,7 +468,7 @@ func TestARestoreWithoutADatabaseIsAFailure(t *testing.T) {
 	f.newTag, f.kubelet = "v1.38.0+k0s.0", "v1.37.2+k0s"
 	f.failStart, f.restoresNothing = true, true
 	res, err := f.hop(t, f.newTag)
-	if err == nil || res.Restored || !strings.Contains(err.Error(), "did not restore its database") {
+	if err == nil || res.Restored || !res.RollbackFailed || !strings.Contains(err.Error(), "did not restore its database") {
 		t.Errorf("a restore that copied nothing: %+v, %v", res, err)
 	}
 }

@@ -67,7 +67,7 @@ func receiptRows(rec Receipt) (rows []say.Row, pending int, hasFailed bool) {
 
 // rehearsalRow says pending rows clear on the real run.
 func rehearsalRow() say.Row {
-	return say.Row{Mark: say.MarkNote, Facts: []string{"rehearsal", "pending rows clear on the real run"}}
+	return say.Row{Mark: say.MarkNote, Facts: []string{"rehearsal", "the real run finishes pending checks"}}
 }
 
 // receiptFacts is the check count and duration: a missing duration prints no

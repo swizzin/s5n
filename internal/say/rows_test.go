@@ -20,7 +20,7 @@ func TestPlainRows(t *testing.T) {
 		{Mark: MarkFailed, Name: "chart", Facts: []string{"can't read s5n 0.2.0 from the registry"}, Why: "it has no platform.yaml"},
 		{Mark: MarkDone, Name: "0.6.2 → 0.6.3", Facts: []string{"41s"}},
 		{Mark: MarkNeeds, Name: "sonarr", State: "held", Facts: []string{"at 5.0.0.3041"}},
-		{Mark: MarkNeeds, Facts: []string{"sonarr is held on 5.0.0 until a release ships a fixed image"}, Command: "box status"},
+		{Mark: MarkNeeds, Facts: []string{"sonarr held at 5.0.0 · waiting for a fixed release"}, Command: "box status"},
 		{Mark: MarkCommand, Facts: []string{"box update --values /home/example/.config/box/values.yaml"}},
 	})
 	want := strings.Join([]string{
@@ -29,7 +29,7 @@ func TestPlainRows(t *testing.T) {
 		"                 it has no platform.yaml",
 		"✓ 0.6.2 → 0.6.3  41s",
 		"! sonarr         held      at 5.0.0.3041",
-		"! sonarr is held on 5.0.0 until a release ships a fixed image",
+		"! sonarr held at 5.0.0 · waiting for a fixed release",
 		"  $ box status",
 		"$ box update --values /home/example/.config/box/values.yaml",
 		"",
@@ -309,13 +309,13 @@ func TestPlainToFinishIsOneBlock(t *testing.T) {
 	p := &Plain{W: &buf}
 	p.ToFinish([]Row{
 		{Mark: MarkNeeds, Name: "certificates", Facts: []string{"add a DNS record for box.example.test"}, Command: "box configure"},
-		{Mark: MarkNeeds, Name: "updates", Facts: []string{"run this from cron every 15 minutes"}, Command: "box update --timer"},
+		{Mark: MarkNeeds, Name: "updates", Facts: []string{"run from cron every 15 minutes"}, Command: "box update --timer"},
 	})
 	want := strings.Join([]string{
 		"! to finish",
 		"  certificates  add a DNS record for box.example.test",
 		"                $ box configure",
-		"  updates       run this from cron every 15 minutes",
+		"  updates       run from cron every 15 minutes",
 		"                $ box update --timer",
 		"",
 	}, "\n")

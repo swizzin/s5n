@@ -64,7 +64,7 @@ func homeLinkRows(home string, uid, gid int, vols []seedbox.Volume) []say.Row {
 		case made == homelink.Already:
 			continue
 		case made == homelink.Taken:
-			row.Mark, row.Facts = say.MarkNote, []string{"already exists, so box left it alone", "your files are in " + v.Path}
+			row.Mark, row.Facts = say.MarkNote, []string{"already exists", "your files are in " + v.Path}
 		}
 		rows = append(rows, row)
 	}

@@ -600,7 +600,7 @@ out2 = open(out2_path, encoding="utf-8").read()
 heading = f"s5n {base} → {target} · 1 step · prowlarr will update"
 if heading not in out1:
     sys.exit(f"the held update did not plan only prowlarr's move ({heading!r}):\n{out1[:4000]}")
-row = f"1 stream ({user}) playing — update held at {tag} until {label(h['deadline'])}"
+row = f"1 stream ({user}) playing · held at {tag} until {label(h['deadline'])}"
 if row not in out1:
     sys.exit(f"the held update output lacks the hold row {row!r}:\n{out1[:4000]}")
 if f"s5n {target} is current" not in out2:
@@ -725,7 +725,7 @@ if (h.get("image") or {}).get("tag") != tag:
 if (stamp(h["deadline"]) - stamp(h["firstHeld"])).total_seconds() != hold_s:
     sys.exit(f"the deadline hold does not run {hold_s}s: {h}")
 out = open(out_path, encoding="utf-8").read()
-row = f"1 stream ({user}) playing — update held at {tag} until {label(h['deadline'])}"
+row = f"1 stream ({user}) playing · held at {tag} until {label(h['deadline'])}"
 if row not in out:
     sys.exit(f"the paused-stream hold row is missing ({row!r}):\n{out[:4000]}")
 print(f"  update.json: paused Jellyfin held at {tag} until {h['deadline']}")
@@ -769,8 +769,8 @@ if state.get("playback"):
     sys.exit(f"the deadline update kept a playback hold: {state['playback']}")
 old = (json.load(open(hold_path, encoding="utf-8")).get("playback") or [{}])[0]
 out = open(out_path, encoding="utf-8").read()
-row = (f"1 stream ({user}) playing — the playback hold ended at "
-       f"{label(old['deadline'])}. Updating anyway")
+row = (f"1 stream ({user}) playing · hold ended at "
+       f"{label(old['deadline'])} · updating anyway")
 if row not in out:
     sys.exit(f"the deadline output lacks {row!r}:\n{out[:4000]}")
 if f"s5n {target} · 1 step · jellyfin will update" not in out:
@@ -923,7 +923,7 @@ if "updating without a hold" not in warn:
 if not any(reason in warn for reason in ("503", "no endpoints", "Service Unavailable",
                                         "port-forward target not found", "not found")):
     sys.exit(f"the probe warning does not name the reason: {warn!r}")
-if "update held at" in out or "playback hold cleared" in out:
+if "playing · held at" in out or "playback hold cleared" in out:
     sys.exit(f"the probe failure did not simply fail open:\n{out[:4000]}")
 status = open(status_path, encoding="utf-8").read()
 if "held: jellyfin" in status or "update waiting" in status:

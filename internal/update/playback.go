@@ -864,7 +864,7 @@ func playbackRows(res Result, opts Options) (warnings []string, rows []say.Row) 
 			rows = append(rows, say.Row{
 				Mark: say.MarkNote,
 				Name: playing.App,
-				Facts: []string{fmt.Sprintf("%s playing — the playback hold ended at %s. Updating anyway",
+				Facts: []string{fmt.Sprintf("%s playing · hold ended at %s · updating anyway",
 					streamCount(playing.Streams, playing.Users), playing.Deadline.Local().Format("Jan 2 15:04"))},
 			})
 			continue
@@ -915,8 +915,8 @@ func playbackRows(res Result, opts Options) (warnings []string, rows []say.Row) 
 }
 
 // playbackHoldRow is one held playing app's row, worded as the plan's examples:
-// "plex: 1 playing — update held at <image> until <time>" or "jellyfin: 1
-// playing — pod changes beyond its image; update held until <time>".
+// "plex: 1 playing · held at <image> until <time>" or "jellyfin: 1
+// playing — pod changes beyond its image · update held until <time>".
 func playbackHoldRow(playing playbackPlaying) say.Row {
 	stream := streamCount(playing.Streams, playing.Users)
 	facts := []string{}
@@ -925,15 +925,15 @@ func playbackHoldRow(playing playbackPlaying) say.Row {
 		if reason == "" {
 			reason = playbackReasonBeyondImage
 		}
-		facts = append(facts, fmt.Sprintf("%s playing — %s; update held until %s",
+		facts = append(facts, fmt.Sprintf("%s playing · %s · update held until %s",
 			stream, reason, playing.Deadline.Local().Format("Jan 2 15:04")))
 	} else {
 		image := playing.Image.Label()
 		if image != "" {
-			facts = append(facts, fmt.Sprintf("%s playing — update held at %s until %s",
+			facts = append(facts, fmt.Sprintf("%s playing · held at %s until %s",
 				stream, image, playing.Deadline.Local().Format("Jan 2 15:04")))
 		} else {
-			facts = append(facts, fmt.Sprintf("%s playing — update held until %s",
+			facts = append(facts, fmt.Sprintf("%s playing · update held until %s",
 				stream, playing.Deadline.Local().Format("Jan 2 15:04")))
 		}
 	}
@@ -980,7 +980,7 @@ func playbackAsk(res Result, playing []playbackPlaying) string {
 // playbackWaitLine says what Wait leaves in place and when the timer tries again.
 func playbackWaitLine(pb *playbackOutcome) string {
 	if pb == nil || len(pb.holds) == 0 {
-		return "waiting. The timer will try again until nobody is playing or the hold ends"
+		return "waiting for playback to end"
 	}
 	var earliest time.Time
 	for _, h := range pb.holds {
@@ -989,8 +989,8 @@ func playbackWaitLine(pb *playbackOutcome) string {
 		}
 	}
 	if earliest.IsZero() {
-		return "waiting. The timer will try again until nobody is playing or the hold ends"
+		return "waiting for playback to end"
 	}
-	return fmt.Sprintf("waiting. The timer will try again until nobody is playing, and will update anyway at %s",
+	return fmt.Sprintf("waiting for playback to end · will update anyway at %s",
 		earliest.Local().Format("Jan 2 15:04"))
 }

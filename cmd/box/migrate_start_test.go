@@ -139,9 +139,9 @@ func TestAMigrationFinishesWithoutAnAppThatCannotStart(t *testing.T) {
 	}{
 		{name: "every app starts", run: startRun{on: apps}, installs: 1},
 		{name: "a newer source", run: startRun{on: apps, bad: []string{"navidrome"}}, off: []string{"navidrome"}, installs: 2,
-			says: []string{"couldn't start: s5n has 0.65, and its settings are from 0.66", "turn it on once s5n has 0.66 or newer", "$ sudo box install navidrome\n"}},
+			says: []string{"failed to start · settings are from 0.66 · s5n has 0.65", "turn it on once s5n has 0.66 or newer", "$ sudo box install navidrome\n"}},
 		{name: "an app another needs", run: startRun{on: apps, bad: []string{"plex"}}, off: []string{"plex", "tautulli"}, installs: 2,
-			says: []string{"couldn't start: it crashed 3 times", "it needs plex, which couldn't start", "turn it on after plex", "$ sudo box install tautulli\n"}},
+			says: []string{"failed to start · crashed 3 times", "needs plex · plex failed to start", "turn it on after plex", "$ sudo box install tautulli\n"}},
 		{name: "one of two instances", run: startRun{on: apps, bad: []string{"sonarr-4k"}}, off: []string{"sonarr-4k"}, installs: 2,
 			says: []string{"$ sudo box install sonarr --instance 4k\n"}},
 		{name: "every app", run: startRun{on: apps, bad: apps}, installs: 1, err: errNotReady},
