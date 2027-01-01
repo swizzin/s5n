@@ -1232,6 +1232,44 @@ case "$kubelet" in
     ;;
 esac
 
+# ---- who the guard trusts -----------------------------------------------------
+trusted_uids() { nft -j list set inet "$GUARD_TABLE" trusted | jq -r '[.nftables[].set.elem // empty | .[]] | sort | join(" ")'; }
+# calls_webhooks: cert-manager's own webhook refuses an empty Certificate, so a refusal in its name is an answer.
+calls_webhooks() {
+  local said
+  said=$(k create --dry-run=server -f - 2>&1 <<'YAML' || true
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: e2e-webhook, namespace: default}
+spec: {secretName: e2e-webhook, issuerRef: {name: none}}
+YAML
+  )
+  grep -q 'admission webhook "webhook.cert-manager.io" denied' <<<"$said" ||
+    { echo "the API server did not get cert-manager's answer: ${said}"; fail=1; }
+}
+log "the host guard trusts root and k0s's own users"
+apiserver_pid=$(pgrep -xo kube-apiserver)
+echo "  kube-apiserver is in $(cat "/proc/${apiserver_pid}/cgroup")"
+want_uids=$(ps -o uid= -p "$(paste -sd, /sys/fs/cgroup/system.slice/k0scontroller.service/cgroup.procs)" | sort -nu | xargs)
+[[ " $want_uids " == *" $(id -u kube-apiserver) "* ]] ||
+  { echo "k0s's service runs as '${want_uids}', without kube-apiserver's uid"; fail=1; }
+[ "$(trusted_uids)" = "$want_uids" ] ||
+  { echo "the guard trusts '$(trusted_uids)', want '${want_uids}'"; fail=1; }
+calls_webhooks
+setpriv --reuid=1999 --regid=1999 --clear-groups \
+  python3 -c 'import time
+open("/proc/self/comm", "w").write("etcd")
+time.sleep(600)' &
+other_pid=$!
+for _ in $(seq 50); do
+  [ "$(cat "/proc/${other_pid}/comm")" != etcd ] || break
+  sleep 0.1
+done
+[ "$(cat "/proc/${other_pid}/comm")" = etcd ] || fatal "uid 1999 has no process named etcd"
+sed -i 's/^trusted:.*/& 1999/' /etc/s5n/guard.conf
+systemctl restart "$GUARD_UNIT"
+[[ " $(trusted_uids) " == *" 1999 "* ]] || { echo "the saved list was not loaded: '$(trusted_uids)'"; fail=1; }
+
 # ---- the update path, once on k0s -------------------------------------------
 log "box update --yes against the same tree: current, so nothing moves"
 release_secrets_before=$(k -n "$NS" get secret -l owner=helm,name=s5n -o name | sort)
@@ -1243,6 +1281,11 @@ cat "$WORK/update.txt"
   echo "box update exited ${update_code}"
   fail=1
 }
+kill "$other_pid" || { echo "uid 1999's process ended before box update did"; fail=1; }
+[ "$(trusted_uids)" = "$want_uids" ] ||
+  { echo "after box update the guard trusts '$(trusted_uids)', want '${want_uids}'"; fail=1; }
+if grep -q "^trusted:.* 1999" /etc/s5n/guard.conf; then echo "guard.conf still names uid 1999"; fail=1; fi
+calls_webhooks
 grep -qF "s5n ${CHART_VERSION} is current" "$WORK/update.txt" || {
   echo "box update did not report ${CHART_VERSION} current"
   fail=1

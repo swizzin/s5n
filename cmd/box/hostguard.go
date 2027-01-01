@@ -239,6 +239,8 @@ func guardStatePath() string {
 	return hostguard.StatePath
 }
 
+var trustedUIDs = func(k0s bool) ([]int, error) { return hostguard.TrustedUIDs(hostguard.LinuxProc{}, k0s) }
+
 // guardState is what this run knows before the platform plans: root's answer or
 // the question, the trusted uids, and whether box installed the cluster.
 func guardState(record string, yes, planOnly bool, action bootstrap.Action) platform.GuardState {
@@ -261,7 +263,7 @@ func guardState(record string, yes, planOnly bool, action bootstrap.Action) plat
 	default:
 		state.Ask = true
 	}
-	uids, err := hostguard.TrustedUIDs(hostguard.LinuxProc{})
+	uids, err := trustedUIDs(state.Installed)
 	if err != nil {
 		// A rule trusting only root can refuse the API server's own dials, so
 		// no rule is the safe answer.

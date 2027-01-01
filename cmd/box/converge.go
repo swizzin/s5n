@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -111,6 +112,9 @@ func (c converge) report() say.Reporter { return say.Or(c.out, nil) }
 // failed trim is one warning, because the apps are unaffected by a component box does not
 // use.
 func (c converge) run(ctx context.Context) error {
+	if c.turnOn != nil {
+		c.turnOn.retrust(ctx)
+	}
 	// The runtime bridge is installed or retired before the hop, so a k0s hop starts
 	// under the drop-in.
 	appArmor, err := c.prepareHostAppArmor(ctx)
@@ -457,7 +461,7 @@ func (g guardTurnOn) run(ctx context.Context) {
 	if rec == nil || rec.Source != bootstrap.SourceK0sManaged {
 		return
 	}
-	uids, err := hostguard.TrustedUIDs(hostguard.LinuxProc{})
+	uids, err := trustedUIDs(true)
 	if err != nil {
 		g.notOn(ctx, err.Error())
 		return
@@ -490,6 +494,42 @@ func (g guardTurnOn) run(ctx context.Context) {
 		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in " + hostconf.FileName + ", then"}, Command: sudoBootstrap},
 	})
 	g.tell(ctx, true, "")
+}
+
+func (g guardTurnOn) retrust(ctx context.Context) {
+	path := hostguard.Path(g.record)
+	raw, err := os.ReadFile(path)
+	if g.conf.GuardSet && !g.conf.Guard || g.Host == nil || g.planOnly || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+		return
+	}
+	changed := false
+	if err == nil {
+		changed, err = g.writeTrusted(ctx, path, raw)
+	}
+	switch {
+	case err != nil:
+		say.Or(g.out, nil).Warn("host guard not updated: " + err.Error())
+	case changed:
+		say.Or(g.out, nil).Rows([]say.Row{{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"trusted users updated"}}})
+	}
+}
+
+func (g guardTurnOn) writeTrusted(ctx context.Context, path string, raw []byte) (bool, error) {
+	spec, err := hostguard.Parse(path, raw)
+	if err != nil {
+		return false, err
+	}
+	rec, err := bootstrap.FilesystemRecords{Path: g.record}.Load()
+	if err != nil {
+		return false, err
+	}
+	uids, err := trustedUIDs(rec != nil && rec.Source == bootstrap.SourceK0sManaged)
+	if err != nil {
+		return false, err
+	}
+	changed := !slices.Equal(uids, spec.Trusted)
+	spec.Trusted = uids
+	return changed, g.Host.Write(ctx, spec)
 }
 
 // saveAnswer writes the on line into root's file; a host upgraded by hand has none, and
