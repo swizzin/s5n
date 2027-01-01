@@ -120,7 +120,7 @@ func TestEnableIPv6TakesNoOtherCluster(t *testing.T) {
 
 func TestIPv6LeavesAGuardThatIsOffAlone(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "cluster.yaml")
-	if err := (ipv6Guard{hostGuard{record: record}}).Open(t.Context(), []string{testIPv6Subnet}); err != nil {
+	if err := (ipv6Guard{host: hostGuard{record: record}}).Open(t.Context(), []string{testIPv6Subnet}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(hostguard.Path(record)); !errors.Is(err, os.ErrNotExist) {
@@ -139,5 +139,32 @@ func TestStatusShowsAnInterruptedIPv6Setup(t *testing.T) {
 	f.IPv6 = bootstrap.IPv6SetupRunning
 	if screen := statusScreenText(f); !strings.Contains(screen, "enabling") || statusCode(f) != before {
 		t.Errorf("exit %d:\n%s", statusCode(f), screen)
+	}
+}
+
+func TestEnableIPv6RebuildsTheSavedTrustedUIDs(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "cluster.yaml")
+	savedGuard(t, record, 0, 973, 1001)
+	clusterRunsAs(t, []int{0, 973}, nil)
+	var wrote hostguard.Spec
+	g := ipv6Guard{host: hostGuard{record: record}, write: func(_ context.Context, spec hostguard.Spec) error {
+		wrote = spec
+		return nil
+	}}
+	if err := g.Open(t.Context(), []string{testIPv6Subnet}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(wrote.Trusted, []int{0, 973}) || !slices.Equal(wrote.V6, []string{testIPv6Subnet}) {
+		t.Errorf("wrote %+v", wrote)
+	}
+	if err := g.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(wrote.Trusted, []int{0, 973}) || len(wrote.V6) != 0 {
+		t.Errorf("going back to IPv4 wrote %+v", wrote)
+	}
+	clusterRunsAs(t, nil, errors.New("no proof"))
+	if err := g.Close(t.Context()); err != nil || !slices.Equal(wrote.Trusted, []int{0, 973, 1001}) {
+		t.Errorf("going back to IPv4 without the uids wrote %+v, %v", wrote, err)
 	}
 }

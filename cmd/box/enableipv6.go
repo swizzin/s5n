@@ -84,7 +84,7 @@ func runEnableIPv6(ctx context.Context, args []string) {
 		engine: bootstrap.K0sIPv6{
 			Hop:      bootstrap.K0sHop{Say: out, ConfPath: kubeconfig},
 			Cluster:  cluster,
-			Guard:    ipv6Guard{hostGuard{record: *o.record, planOnly: hostGuardPlanOnly}},
+			Guard:    ipv6Guard{host: hostGuard{record: *o.record, planOnly: hostGuardPlanOnly}},
 			Firewall: bootstrap.Firewalld{},
 			Marker:   bootstrap.IPv6SetupPath(*o.record),
 		},
@@ -172,13 +172,30 @@ func (r ipv6Run) run(ctx context.Context) error {
 	return nil
 }
 
-type ipv6Guard struct{ host hostGuard }
+type ipv6Guard struct {
+	host  hostGuard
+	write func(context.Context, hostguard.Spec) error
+}
 
-func (g ipv6Guard) Open(ctx context.Context, networks []string) error { return g.set(ctx, networks) }
+func (g ipv6Guard) Open(ctx context.Context, networks []string) error {
+	return g.set(ctx, func(spec *hostguard.Spec) (err error) {
+		spec.V6 = networks
+		spec.Trusted, err = trustedUIDs(true)
+		return err
+	})
+}
 
-func (g ipv6Guard) Close(ctx context.Context) error { return g.set(ctx, nil) }
+func (g ipv6Guard) Close(ctx context.Context) error {
+	return g.set(ctx, func(spec *hostguard.Spec) error {
+		spec.V6 = nil
+		if uids, err := trustedUIDs(true); err == nil {
+			spec.Trusted = uids
+		}
+		return nil
+	})
+}
 
-func (g ipv6Guard) set(ctx context.Context, networks []string) error {
+func (g ipv6Guard) set(ctx context.Context, edit func(*hostguard.Spec) error) error {
 	path := hostguard.Path(g.host.record)
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) || g.host.planOnly {
@@ -191,7 +208,12 @@ func (g ipv6Guard) set(ctx context.Context, networks []string) error {
 	if err != nil {
 		return err
 	}
-	spec.V6 = networks
+	if err := edit(&spec); err != nil {
+		return err
+	}
+	if g.write != nil {
+		return g.write(ctx, spec)
+	}
 	return g.host.Write(ctx, spec)
 }
 

@@ -928,7 +928,9 @@ login entirely. box closes that at the host: one nftables table of its own, `ine
 s5n-host`, whose output chain refuses every new connection into the cluster's pod and
 service networks unless the socket belongs to root or to the control plane's own uids
 (kube-apiserver, kube-controller-manager, kube-scheduler, kine, etcd,
-konnectivity-server). The chain runs after conntrack and before NAT, so it reads the
+konnectivity-server), as run by the cluster's own system service. `box bootstrap`, `box
+update` and `box enable-ipv6` each read those uids again. If box can't confirm the API
+server's uid, it warns and leaves the guard as it is. The chain runs after conntrack and before NAT, so it reads the
 address the socket dialled, not the pod kube-proxy rewrites it to: a connection to the
 node's own address — the Gateway's LoadBalancer, a NodePort — is not refused, and host
 users and `ssh -L` reach the login. The `kubernetes` Service and cluster DNS are accepted before the reject, for
