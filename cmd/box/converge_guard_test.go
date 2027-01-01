@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,7 @@ func newConvergeGuardFixture(t *testing.T, source bootstrap.Source) *convergeGua
 	// own directory, never /var/lib/s5n.
 	guardStateFile = filepath.Join(f.dir, "guard-state")
 	t.Cleanup(func() { guardStateFile = "" })
+	clusterRunsAs(t, []int{0, 973}, nil)
 	f.record = filepath.Join(f.dir, "cluster.yaml")
 	f.unitDir = filepath.Join(f.dir, "units")
 	rec := &bootstrap.Record{
@@ -118,8 +120,12 @@ func newConvergeGuardFixture(t *testing.T, source bootstrap.Source) *convergeGua
 
 func (f *convergeGuardFixture) run(t *testing.T, conf hostconf.Config) {
 	t.Helper()
+	f.turnOn(conf).run(context.Background())
+}
+
+func (f *convergeGuardFixture) turnOn(conf hostconf.Config) guardTurnOn {
 	out := &say.Plain{W: &f.out, Err: &f.out}
-	guardTurnOn{
+	return guardTurnOn{
 		record:     f.record,
 		unitDir:    f.unitDir,
 		conf:       conf,
@@ -131,7 +137,26 @@ func (f *convergeGuardFixture) run(t *testing.T, conf hostconf.Config) {
 		Kubeconfig: filepath.Join(f.dir, "kubeconfig"),
 		Reads:      func() (platform.GuardCluster, error) { return f.reads, nil },
 		Host:       f.host,
-	}.run(context.Background())
+	}
+}
+
+var errNoCluster = errors.New("no cluster")
+
+func (f *convergeGuardFixture) converge(t *testing.T, conf hostconf.Config) {
+	t.Helper()
+	turnOn := f.turnOn(conf)
+	c := converge{
+		record: f.record,
+		out:    turnOn.out,
+		turnOn: &turnOn,
+		cluster: func(context.Context) (bootstrap.Result, error) {
+			return bootstrap.Result{}, errNoCluster
+		},
+		trim: func(context.Context) (bootstrap.K0sTrimResult, error) { return bootstrap.K0sTrimResult{}, nil },
+	}
+	if err := c.run(context.Background()); !errors.Is(err, errNoCluster) {
+		t.Fatalf("converge = %v, want %v", err, errNoCluster)
+	}
 }
 
 func (f *convergeGuardFixture) conf(t *testing.T) (hostconf.Config, bool) {
@@ -428,5 +453,105 @@ func TestAHostThatCannotFilterClearsTheConditionWithoutANotice(t *testing.T) {
 	}
 	if len(f.posted) != 0 {
 		t.Errorf("posted %d notices for a host that cannot filter, want none", len(f.posted))
+	}
+}
+
+func savedGuard(t *testing.T, record string, trusted ...int) {
+	t.Helper()
+	spec, err := hostguard.Normalize(hostguard.Spec{
+		V4:      []string{"10.244.0.0/16"},
+		Trusted: trusted,
+		Exempt:  []hostguard.Exempt{{Addr: "10.96.0.1", Port: 443}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostguard.Path(record), hostguard.Render(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func clusterRunsAs(t *testing.T, uids []int, err error) {
+	t.Helper()
+	real := trustedUIDs
+	trustedUIDs = func(bool) ([]int, error) { return uids, err }
+	t.Cleanup(func() { trustedUIDs = real })
+}
+
+func TestAnUpdateRebuildsTheSavedTrustedUIDs(t *testing.T) {
+	on := hostconf.Config{Guard: true, GuardSet: true}
+	for _, source := range []bootstrap.Source{bootstrap.SourceK0sManaged, bootstrap.SourceExternal} {
+		f := newConvergeGuardFixture(t, source)
+		savedGuard(t, f.record, 0, 973, 1001)
+		clusterRunsAs(t, []int{0, 973}, nil)
+		f.converge(t, on)
+		if f.host.written == nil {
+			t.Fatalf("%s: the saved list was left alone", source)
+		}
+		if got := f.host.written.Trusted; !slices.Equal(got, []int{0, 973}) {
+			t.Errorf("%s: trusted = %v, want 0 and 973", source, got)
+		}
+		if got := *f.host.written; !slices.Equal(got.V4, []string{"10.244.0.0/16"}) || len(got.Exempt) != 1 {
+			t.Errorf("%s: the rest of the record changed: %+v", source, got)
+		}
+		if !strings.Contains(f.out.String(), "trusted users updated") {
+			t.Errorf("%s: the update says nothing:\n%s", source, f.out.String())
+		}
+	}
+}
+
+func TestAnUpdateLeavesAMissingOrUnusedListAlone(t *testing.T) {
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
+	f.converge(t, hostconf.Config{Guard: true, GuardSet: true})
+	savedGuard(t, f.record, 0, 973, 1001)
+	f.converge(t, hostconf.Config{GuardSet: true})
+	if f.host.written != nil || f.out.String() != "" {
+		t.Errorf("wrote %+v and said %q", f.host.written, f.out.String())
+	}
+}
+
+func TestAnUpdateLoadsACorrectListWithoutARow(t *testing.T) {
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
+	savedGuard(t, f.record, 0, 973)
+	f.converge(t, hostconf.Config{Guard: true, GuardSet: true})
+	if f.host.written == nil || !slices.Equal(f.host.written.Trusted, []int{0, 973}) {
+		t.Errorf("wrote %+v, want the saved list loaded again", f.host.written)
+	}
+	if f.out.String() != "" {
+		t.Errorf("said %q", f.out.String())
+	}
+}
+
+func TestAnUpdateKeepsTheListItCannotRebuild(t *testing.T) {
+	f := newConvergeGuardFixture(t, bootstrap.SourceExternal)
+	savedGuard(t, f.record, 0, 1234)
+	clusterRunsAs(t, nil, errors.New("no proof"))
+	f.converge(t, hostconf.Config{Guard: true, GuardSet: true})
+	if f.host.written != nil {
+		t.Errorf("wrote %+v", f.host.written)
+	}
+	if !strings.Contains(f.out.String(), "host guard not updated: no proof") {
+		t.Errorf("the update doesn't say why:\n%s", f.out.String())
+	}
+}
+
+func TestAnUpdateKeepsTheListWhileK0sIsStopped(t *testing.T) {
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
+	proc := t.TempDir()
+	if err := os.Mkdir(filepath.Join(proc, "1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"comm": "systemd\n", "cgroup": "0::/init.scope\n"} {
+		if err := os.WriteFile(filepath.Join(proc, "1", name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	real := trustedUIDs
+	trustedUIDs = func(k0s bool) ([]int, error) { return hostguard.TrustedUIDs(hostguard.LinuxProc{Root: proc}, k0s) }
+	t.Cleanup(func() { trustedUIDs = real })
+	savedGuard(t, f.record, 0, 973)
+	f.converge(t, hostconf.Config{Guard: true, GuardSet: true})
+	if f.host.written != nil || !strings.Contains(f.out.String(), "kube-apiserver isn't running") {
+		t.Errorf("wrote %+v and said %q", f.host.written, f.out.String())
 	}
 }
