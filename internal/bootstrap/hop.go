@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -139,7 +140,11 @@ func (h K0sHop) Hop(ctx context.Context, pins release.Versions) (K0sHopResult, e
 			return res, fmt.Errorf("k0s %s did not come up (%v), and %s did not come back either: %v", rel.Version, err, from, backErr)
 		}
 		res.Restored = true
-		return res, fmt.Errorf("k0s %s did not come up (%v); box is back on %s", rel.Version, err, from)
+		err = fmt.Errorf("k0s %s did not come up (%v); box is back on %s", rel.Version, err, from)
+		if restore != "" {
+			err = errors.Join(err, h.restartWatchers(context.WithoutCancel(ctx)))
+		}
+		return res, err
 	}
 	res.Changed, res.To = true, rel.Version
 	return res, nil
@@ -232,6 +237,44 @@ func (h K0sHop) restore(ctx context.Context, archive string) error {
 		return nil
 	}
 	return k0sDatabaseRestored(dir, archive)
+}
+
+// An API server takes its address out of the kubernetes Service when it stops. The backup is from before that, so
+// kube-proxy sees no change after a restore and goes on refusing the Service. Other watchers miss changes the same way.
+// https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/controller/kubernetesservice/controller.go#L130
+func (h K0sHop) restartWatchers(ctx context.Context) error {
+	errs := []error{
+		h.RestartKubeProxy(ctx),
+		h.restartPods(ctx, "rollout", "restart", "-n", "kube-system", "deployment/coredns"),
+	}
+	for _, pods := range [][]string{
+		{"kube-system", "-l", "k8s-app=kube-router"},
+		{"metallb-system", "--all"},
+		{string(ComponentCertManager), "--all"},
+		{"envoy-gateway-system", "-l", "!gateway.envoyproxy.io/owning-gateway-name,!gateway.envoyproxy.io/owning-gatewayclass"},
+	} {
+		errs = append(errs, h.deletePods(ctx, "--wait=false", pods...))
+	}
+	return errors.Join(errs...)
+}
+
+func (h K0sHop) RestartKubeProxy(ctx context.Context) error {
+	return h.deletePods(ctx, "--timeout=60s", "kube-system", "-l", "k8s-app=kube-proxy")
+}
+
+func (h K0sHop) deletePods(ctx context.Context, wait string, pods ...string) error {
+	return h.restartPods(ctx, append([]string{"delete", "pod", wait, "-n"}, pods...)...)
+}
+
+const restartPodsTimeout = 90 * time.Second
+
+func (h K0sHop) restartPods(ctx context.Context, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, restartPodsTimeout)
+	defer cancel()
+	if out, err := h.runner()(ctx, h.binPath(), append([]string{"kubectl", "--kubeconfig", h.confPath()}, args...)...); err != nil {
+		return fmt.Errorf("couldn't restart pods: %v%s", err, quoteSaid(out))
+	}
+	return nil
 }
 
 // backup makes the archive a rollback needs, and leaves the last k0sBackupsKept: a
