@@ -1035,7 +1035,7 @@ func (u *Updater) reportPlan(res Result, opts Options) {
 func reportPlanSteps(r say.Reporter, res Result) {
 	r.Line(planHeading(res))
 	if apps := restartingApps(res.Steps); len(apps) > 0 {
-		r.Detail("will restart: " + andList(apps))
+		r.Detail("will restart: " + say.And(apps))
 	}
 	if res.restartsErr != nil {
 		r.Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{"box can't tell which other apps will restart", res.restartsErr.Error()}}})
@@ -1250,20 +1250,7 @@ func movingText(steps []StepPlan) string {
 			apps = append(apps, app)
 		}
 	}
-	return andList(apps)
-}
-
-// andList joins names the way a sentence does: "a", "a and b", "a, b and c".
-func andList(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	case 2:
-		return items[0] + " and " + items[1]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+	return say.And(apps)
 }
 
 // take is one step: stop and snapshot, apply, gate, then record what happened.
@@ -1328,7 +1315,7 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 	var taken Taken
 	if len(copied) > 0 {
 		// The copy gets its own screen row: it stops the apps.
-		snap := r.Start(say.Op{Name: "snapshots", Label: "stopping " + andList(copied) + " to copy their config"})
+		snap := r.Start(say.Op{Name: "snapshots", Label: "stopping " + say.And(copied) + " to copy their config"})
 		// Ask before stopping: a box that cannot copy refuses with nothing
 		// down.
 		if err := snaps.Check(ctx, step.Step, copied); err != nil {
@@ -1922,7 +1909,7 @@ func waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []str
 		}
 		r := say.Or(g.Report, nil)
 		handle := r.Start(say.Op{
-			Label:  "waiting for " + andList(moving),
+			Label:  "waiting for " + say.And(moving),
 			Budget: g.Budget,
 			Source: func() string {
 				mu.Lock()

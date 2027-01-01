@@ -1,8 +1,6 @@
 package main
 
 import (
-	"strings"
-
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/say"
 )
@@ -16,14 +14,10 @@ const sudoUpdate = "sudo box update"
 
 // k0sDisabledPhrase is the component list as a sentence: the row says what is off.
 func k0sDisabledPhrase() string {
-	components := bootstrap.K0sDisabledComponents
-	switch len(components) {
-	case 0:
+	if len(bootstrap.K0sDisabledComponents) == 0 {
 		return "no components"
-	case 1:
-		return components[0]
 	}
-	return strings.Join(components[:len(components)-1], ", ") + " and " + components[len(components)-1]
+	return say.And(bootstrap.K0sDisabledComponents)
 }
 
 // trimCheck is what `box update --check` says about k0s: the row the real run would

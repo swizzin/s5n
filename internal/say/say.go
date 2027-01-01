@@ -703,6 +703,15 @@ func plural(n int, one string) string {
 	return one + "s"
 }
 
+// And joins names the way a sentence does: "a", "a and b", "a, b and c".
+func And(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
 // Prefix is the gutter and name columns of a row, the mark drawn by the renderer.
 // Everything after it is the row's text.
 func (r Row) Prefix(mark string) string {

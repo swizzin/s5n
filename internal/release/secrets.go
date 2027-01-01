@@ -24,6 +24,7 @@ type SecretKeys interface {
 	Get(ctx context.Context, key string) (string, error)
 	// Set writes one data key's value.
 	Set(ctx context.Context, key, value string) error
+	Change(ctx context.Context, set map[string]string, drop ...string) error
 }
 
 // KubeSecret is the release Secret in a live cluster.
@@ -67,6 +68,10 @@ func (s *KubeSecret) Get(ctx context.Context, key string) (string, error) {
 // Set writes one key and leaves others; the read first carries a
 // resourceVersion, so a concurrent writer is refused rather than overwritten.
 func (s *KubeSecret) Set(ctx context.Context, key, value string) error {
+	return s.Change(ctx, map[string]string{key: value})
+}
+
+func (s *KubeSecret) Change(ctx context.Context, set map[string]string, drop ...string) error {
 	sec, err := s.secret(ctx)
 	if err != nil {
 		return fmt.Errorf("read secret %s in %s: %w", s.name, s.namespace, err)
@@ -74,7 +79,12 @@ func (s *KubeSecret) Set(ctx context.Context, key, value string) error {
 	if sec.Data == nil {
 		sec.Data = map[string][]byte{}
 	}
-	sec.Data[key] = []byte(value)
+	for key, value := range set {
+		sec.Data[key] = []byte(value)
+	}
+	for _, key := range drop {
+		delete(sec.Data, key)
+	}
 	if _, err := s.cs.CoreV1().Secrets(s.namespace).Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("write secret %s in %s: %w", s.name, s.namespace, err)
 	}

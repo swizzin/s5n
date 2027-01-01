@@ -431,3 +431,5 @@ func (j *Jellyfin) SetToken(token string) {
 
 // HasToken reports whether the client will authenticate.
 func (j *Jellyfin) HasToken() bool { return strings.TrimSpace(j.Token) != "" }
+
+func (j *Jellyfin) UseHTTP(h Doer) { j.client.HTTP = h }

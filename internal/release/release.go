@@ -53,6 +53,10 @@ type AppPassword struct {
 	Login string
 	// Password is what the Secret held after the release.
 	Password string
+	// Shared says it is the seedbox's one app password (#275).
+	Shared bool
+	// Known says an account that was there before already had it (#275).
+	Known bool
 }
 
 // ErrCancelled says the operator answered no; nothing was written.
@@ -996,7 +1000,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	// lookup. Read before the release: an absent key means this apply creates it.
 	// A failed read shows nothing, because printing a stored password later is the
 	// failure to avoid.
-	passwordNew := a.missingPasswords(ctx, namespace, values)
+	passwordNew := a.missingPasswords(ctx, namespace, sb, configRoot(vols), deployed, values)
 
 	started := time.Now()
 	// The release is one row; revision and namespace are the log's (rule 5). The live

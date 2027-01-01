@@ -39,8 +39,8 @@ open inside the release: autobrr's Deluge downloader uses it, and the release's
 NetworkPolicy admits autobrr's pods, plus Flood's pod when Flood drives Deluge. Nothing
 else reaches it while the desktop switch is off.
 `apps.deluge.thinClient.enabled` adds the outside: the port on the node's own address,
-so a desktop anywhere can dial it, and an account named after your box login. The
-password is generated into the release Secret and shown once, on the apply that made it.
+so a desktop anywhere can dial it, and an account named after your box login. Its
+password is your [app password](/guides/passwords/).
 That account is an administrator of the daemon, so treat the port like the client it is
 for: anyone who reaches it and knows the password can add and remove torrents.
 

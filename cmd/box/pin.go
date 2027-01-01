@@ -391,6 +391,7 @@ func runPinOnce(ctx context.Context, o *pinFlags, app, ref string, unpin bool) {
 			}})
 			os.Exit(1)
 		}
+		showAppPasswords(out, res)
 		out.Error(portRangeHint(err))
 		os.Exit(1)
 	}

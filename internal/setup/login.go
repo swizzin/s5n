@@ -10,6 +10,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/authelia"
 	"github.com/swizzin/s5n/internal/catalog"
+	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/setup/commonpw"
 )
 
@@ -145,33 +146,16 @@ func (d *Decision) askPassword(opts Options, login string) (password string, new
 		return password, true, password, nil
 	}
 
-	help := "empty: box makes one"
-	empty := "box makes one"
+	help, empty := emptyMakesOne, "box makes one"
 	if have {
-		help = "empty: keep the current one"
-		empty = "kept"
+		help, empty = "empty: keep the current one", "kept"
 	}
-	for attempt := 0; attempt < 3; attempt++ {
-		first, err := d.Prompt.Secret(Secret{Key: "login.password", Prompt: "password", Help: help, Optional: true, Empty: empty})
-		if err != nil {
-			return "", false, "", err
-		}
-		if first == "" {
-			break
-		}
-		again, err := d.Prompt.Secret(Secret{Key: "login.password", Prompt: "password again", Optional: true})
-		if err != nil {
-			return "", false, "", err
-		}
-		if first != again {
-			d.report().Line("the two passwords do not match; try again")
-			continue
-		}
-		if err := ValidatePassword(first); err != nil {
-			d.report().Line(err.Error())
-			continue
-		}
-		return first, true, "", nil
+	typed, _, err := typePassword(d.Prompt, d.report(), "password", help, empty, ValidatePassword)
+	if err != nil {
+		return "", false, "", err
+	}
+	if typed != "" {
+		return typed, true, "", nil
 	}
 	if have {
 		return "", false, "", nil
@@ -181,6 +165,71 @@ func (d *Decision) askPassword(opts Options, login string) (password string, new
 		return "", false, "", err
 	}
 	return password, true, password, nil
+}
+
+const emptyMakesOne = "empty: box makes one"
+
+func typePassword(prompt Prompter, out say.Reporter, name, help, empty string, valid func(string) error) (password string, settled bool, err error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		first, err := prompt.Secret(Secret{Key: "login.password", Prompt: name, Help: help, Optional: true, Empty: empty})
+		if err != nil {
+			return "", false, err
+		}
+		if first == "" {
+			return "", true, nil
+		}
+		again, err := prompt.Secret(Secret{Key: "login.password", Prompt: name + " again", Optional: true})
+		if err != nil {
+			return "", false, err
+		}
+		if first != again {
+			out.Line("the two passwords do not match; try again")
+			continue
+		}
+		if err := valid(first); err != nil {
+			out.Line(err.Error())
+			continue
+		}
+		return first, true, nil
+	}
+	return "", false, nil
+}
+
+// NewPassword is where `box chpasswd` gets a password (#275).
+type NewPassword struct {
+	Name       string
+	File       string
+	Unattended bool
+	Valid      func(string) error
+	Prompt     Prompter
+	Say        say.Reporter
+}
+
+func (n NewPassword) Get() (password string, made bool, err error) {
+	if n.File != "" {
+		password, err := readPasswordFile(n.File)
+		if err != nil {
+			return "", false, err
+		}
+		if err := n.Valid(password); err != nil {
+			return "", false, fmt.Errorf("--password-file: %w", err)
+		}
+		return password, false, nil
+	}
+	if !n.Unattended {
+		typed, settled, err := typePassword(n.Prompt, say.Or(n.Say, nil), n.Name, emptyMakesOne, "box makes one", n.Valid)
+		if err != nil {
+			return "", false, err
+		}
+		if !settled {
+			return "", false, errors.New("no password was set")
+		}
+		if typed != "" {
+			return typed, false, nil
+		}
+	}
+	password, err = authelia.GeneratePassword()
+	return password, true, err
 }
 
 // readPasswordFile reads one password from a file, or stdin for "-". A file with more

@@ -329,6 +329,8 @@ func main() {
 		runAllowCommand(ctx, disallowCmd, args, false)
 	case migrateCmd:
 		runMigrate(ctx, args)
+	case chpasswdCmd:
+		runChpasswd(ctx, args)
 	case enableIPv6Cmd:
 		runEnableIPv6(ctx, args)
 	case "host-guard":
@@ -1034,6 +1036,7 @@ func runApply(ctx context.Context, args []string) {
 		if errors.Is(err, release.ErrCancelled) {
 			os.Exit(1)
 		}
+		showAppPasswords(out, res)
 		out.Error(portRangeHint(err))
 		os.Exit(1)
 	}
@@ -1504,6 +1507,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		linkHome(out, *o.grantPath, "")
 	}
 	if err != nil {
+		showAppPasswords(out, applied)
 		return err
 	}
 	if res.Domain != "" && !o.adopting {
@@ -1529,18 +1533,6 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		o.followUps = append(o.followUps, row)
 	}
 	return nil
-}
-
-// showAppPasswords prints each app password only on the run that made it; the log
-// keeps the fact, not the value, because a terminal may be scrolled back.
-func showAppPasswords(out say.Reporter, res release.Result) {
-	for _, p := range res.Passwords {
-		if p.Password == "" {
-			continue
-		}
-		redact(p.Password)
-		out.Line(p.App + " password: " + p.Password + "  (shown once; sign in to " + p.Name + " as " + p.Login + ", and change it there if you like)")
-	}
 }
 
 // noDNSFollowUp names the hosts without records and the command that moves them

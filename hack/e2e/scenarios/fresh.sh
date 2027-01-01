@@ -979,10 +979,11 @@ print("  the old path /seerr: no HTTPRoute matches it")
   jf_box_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.jellyfin-box-password}' | base64 -d || true)
   [ -n "$jf_user_pw" ] || { echo "the release Secret has no jellyfin-user-password"; fail=1; }
   [ -n "$jf_box_pw" ] || { echo "the release Secret has no jellyfin-box-password"; fail=1; }
-  grep -qF "jellyfin password: ${jf_user_pw}" "$WORK/bootstrap1.txt" ||
-    { echo "configure did not show the Jellyfin password once: the person has no way to sign in"; fail=1; }
-  grep -qF "sign in to Jellyfin as ${LOGIN}" "$WORK/bootstrap1.txt" ||
-    { echo "the shown password does not name the account it belongs to (${LOGIN})"; fail=1; }
+  app_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.app-password}' | base64 -d || true)
+  [ -n "$app_pw" ] && [ "$jf_user_pw" = "$app_pw" ] ||
+    { echo "Jellyfin's account was not given the app password"; fail=1; }
+  grep -qE "^app password: ${app_pw}  \(shown once, for .*Jellyfin.* as ${LOGIN}\)$" "$WORK/bootstrap1.txt" ||
+    { echo "configure did not show the app password once with Jellyfin and the account it opens (${LOGIN})"; fail=1; }
 
   # The init container's record: it succeeded, it bound to loopback, the app never had the password.
   jf_init_exit=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{.status.initContainerStatuses[?(@.name=="startup-wizard")].state.terminated.exitCode}' || true)

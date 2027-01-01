@@ -133,6 +133,18 @@ rows:
     e2e: {k0s: "box enable-ipv6, stopped halfway, goes back to IPv4 only"}
     unit: [internal/bootstrap TestEnableIPv6]
     gap: a real IPv6 network
+  - do: change the login's password
+    run: [chpasswd --password-file]
+    e2e: {k0s: "box chpasswd: the new login works, the old one doesn't, and the browser stays signed in"}
+    gap: the typed password. The e2e reads it from a file
+  - do: sign every browser out when you change the login
+    run: [chpasswd --sign-out]
+    e2e: {k0s: "box chpasswd --sign-out: box makes the password, and the browser is signed out"}
+  - do: change the password your players and e-readers use
+    run: [chpasswd --apps]
+    e2e: {k0s: "box chpasswd --apps: one new password in Navidrome and Calibre-Web"}
+    unit: [internal/chpasswd TestEveryAppGetsTheNewPassword, internal/chpasswd TestAStoppedRunCanBeRunAgain]
+    gap: Jellyfin, Emby and Deluge in a cluster
   - do: restart the server
     page: https://<domain>/
     gap: the whole box after a restart. Only the host guard's unit is restarted

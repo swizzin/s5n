@@ -125,17 +125,15 @@ func (LinuxHost) EnsureDir(path string, mode fs.FileMode, uid, gid int) (bool, e
 
 func (LinuxHost) ReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
 
+// WriteFile gives the file its owner before it takes the name: Authelia reads it on the rename
+// and never again (internal/service/file_watcher.go:160 at v4.39.28).
 func (LinuxHost) WriteFile(path string, data []byte, mode fs.FileMode) error {
-	if err := atomicfile.Write(path, data, mode); err != nil {
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
 		return err
 	}
-	// The file's owner is the login's uid, not root: the container runs as that uid
-	// and could not read a 0600 file. The rename above is the file's final inode, so
-	// the chown lands on the file Authelia opens.
-	if err := os.Chown(path, authelia.UID, authelia.GID); err != nil { //nolint:forbidigo // the login's state: /var/lib/s5n/authelia is root-made 0700, its owner the login's uid
-		return fmt.Errorf("chown %s: %w", path, err)
-	}
-	return nil
+	defer dir.Close()
+	return atomicfile.WriteInAs(dir, filepath.Base(path), data, mode, authelia.UID, authelia.GID)
 }
 
 // Options is one login install.
@@ -286,15 +284,12 @@ func (d *Decision) Apply(ctx context.Context, opts Options) (Result, error) {
 			return res, fmt.Errorf("read %s: %w", usersPath, err)
 		}
 	}
-	row, haveRow := db.Get(opts.Login)
+	_, haveRow := db.Get(opts.Login)
 	switch {
 	case opts.NewPassword:
-		digest, err := authelia.HashPassword(opts.Password)
-		if err != nil {
+		if err := putPassword(db, opts.Login, opts.Password); err != nil {
 			return res, err
 		}
-		row = authelia.User{Login: opts.Login, DisplayName: opts.Login, Password: digest, Groups: row.Groups}
-		db.Put(row)
 	case !haveRow:
 		return res, fmt.Errorf("%w: %s is not in %s, and this run supplied none; pass --password-file, or let configure generate one", ErrNoRow, opts.Login, authelia.UsersDBFile)
 	}

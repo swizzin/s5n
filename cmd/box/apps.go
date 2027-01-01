@@ -305,6 +305,7 @@ func applyAndReport(ctx context.Context, o *appFlags, out say.Reporter, files ap
 			out.Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{t.Name() + " is written and not applied"}, Command: applyAgain}})
 			os.Exit(1)
 		}
+		showAppPasswords(out, res)
 		out.Error(portRangeHint(err))
 		os.Exit(1)
 	}

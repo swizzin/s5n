@@ -76,6 +76,11 @@ func isHelpCommand(a string) bool {
 	return a == "help" || isHelpFlag(a)
 }
 
+func isSwitch(f *flag.Flag) bool {
+	b, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return ok && b.IsBoolFlag()
+}
+
 func (p helpPage) write(w io.Writer, fs *flag.FlagSet) {
 	var b strings.Builder
 	b.WriteString(strings.Join(wrap(p.summary, helpWidth), "\n") + "\n\nUsage:\n")
@@ -100,7 +105,7 @@ func (p helpPage) write(w io.Writer, fs *flag.FlagSet) {
 				continue
 			}
 			left := "--" + name
-			if arg := flagArgs[name]; arg != "" {
+			if arg := flagArgs[name]; arg != "" && !isSwitch(f) {
 				left += " " + arg
 			}
 			rows = append(rows, helpRow{left, f.Usage})
@@ -245,6 +250,21 @@ var (
 			{"sudo box enable-ipv6", "show this server's IPv6 address, ask, and enable IPv6"},
 		},
 		docs: "/start/requirements/",
+	}
+
+	chpasswdHelp = helpPage{
+		summary: "Change the login's password, or the app password with --apps.",
+		usage:   []string{"sudo box chpasswd [flags]"},
+		groups: []helpGroup{
+			{"Options", []string{"apps", "password-file", "sign-out", "yes", "plain"}},
+			{"Advanced", []string{"grant", "record", "kubeconfig"}},
+		},
+		examples: []helpRow{
+			{"sudo box chpasswd", "change the login"},
+			{"sudo box chpasswd --sign-out", "change it and sign out all browsers"},
+			{"sudo box chpasswd --apps", "change the app password"},
+		},
+		docs: "/guides/passwords/",
 	}
 
 	configureHelp = helpPage{
@@ -552,6 +572,7 @@ Day to day:
 Root only:
   allow       let this box run an app or a group, assigning its ports
   disallow    take an app or a group back, turning it off
+  chpasswd    change the login or the app password
   enable-ipv6 enable IPv6 for a box installed without it
 
 Moving in:

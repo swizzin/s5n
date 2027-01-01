@@ -170,24 +170,11 @@ func NoDNSWarning(hosts []Host, command string) (string, bool) {
 	if len(names) == 0 {
 		return "", false
 	}
-	joined := joinNames(names)
+	joined := say.And(names)
 	if len(names) == 1 {
 		return fmt.Sprintf("%s has no DNS record, so its certificate is self-signed; add a record for it, then run box %s again to move it to Let's Encrypt", joined, command), true
 	}
 	return fmt.Sprintf("%s have no DNS record, so their certificates are self-signed; add a record for each, then run box %s again to move them to Let's Encrypt", joined, command), true
-}
-
-// joinNames is "a", "a and b", "a, b and c": the way a sentence lists names.
-func joinNames(names []string) string {
-	switch len(names) {
-	case 0:
-		return ""
-	case 1:
-		return names[0]
-	case 2:
-		return names[0] + " and " + names[1]
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // appHostRecord is the fix for an app host with no record, in both forms: a wildcard
