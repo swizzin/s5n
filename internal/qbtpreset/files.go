@@ -326,7 +326,7 @@ func (l *Local) WritePreset(preset string) ([]byte, error) {
 // RestoreValues puts the bytes WritePreset replaced back with the file's own mode, or
 // removes a values file the run created.
 func (l *Local) RestoreValues(before []byte) error {
-	info, err := os.Stat(l.valuesPath)
+	mode, err := seedbox.StatFile(l.valuesPath)
 	if errors.Is(err, fs.ErrNotExist) && len(before) == 0 {
 		return nil
 	}
@@ -334,9 +334,9 @@ func (l *Local) RestoreValues(before []byte) error {
 		return err
 	}
 	if len(before) == 0 {
-		return os.Remove(l.valuesPath) //nolint:forbidigo // box's values file, written by this run
+		return seedbox.RemoveFile(l.valuesPath)
 	}
-	return atomicfile.Write(l.valuesPath, before, info.Mode().Perm())
+	return seedbox.WriteFile(l.valuesPath, before, mode.Perm())
 }
 
 // Backups lists every backup under the config root, newest name first. A directory without

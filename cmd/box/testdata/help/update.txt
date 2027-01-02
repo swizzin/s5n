@@ -21,7 +21,7 @@ Advanced:
   --timer
         run as the update timer: check only when one is due, and post notices
   --values <file>
-        your values file (default: ~/.config/box/values.yaml)
+        your values file (default: the seedbox's own)
   --grant <file>
         the grant file (default: /etc/s5n/seedboxes/root.yaml)
   --record <file>

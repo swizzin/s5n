@@ -93,9 +93,17 @@ into what root grants and what the user tunes:
 - **Grant**, `/etc/s5n/seedboxes/<user>.yaml`, root-owned: domain, namespace,
   puid/pgid, data and config paths, the apps the user may run, their node ports and
   instances. Root edits it with `box adduser` (planned), `box allow` and `box disallow`.
-- **Values**, `~<user>/.config/box/values.yaml`, user-owned: everything else the
+- **Values**, `~<user>/.config/s5n/values.yaml`, user-owned: everything else the
   schema allows (which allowed apps and instances run, app settings, tuning, image
   variants, schedules).
+
+For an owner with no Linux account, box makes a home beside their data, `home-<user>`. Their
+values file is in it, at the same `.config/s5n/values.yaml`.
+
+Older installs keep these files at `/etc/s5n/seedboxes/root.yaml` and
+`~/.config/box/values.yaml`. `box update` moves both, and `--grant` and `--values` still
+accept the old paths. `box update --rollback-box` moves them back first if the previous box
+needs them there.
 
 Hand edits to either file are preserved: box reads, merges and diffs, and never
 regenerates a file from scratch. box merges the two, and the grant always wins. A grant
@@ -262,7 +270,7 @@ one is manual, and it is the same five steps for either path:
 2. Move the files, keeping hardlinks: `$ sudo mv /srv/s5n/data /var/data/library` while both
    are on one filesystem, otherwise `$ sudo rsync -aHAX /srv/s5n/data/ /var/data/library/`
    and then remove the old tree.
-3. Point the grant at it: `$ sudoedit /etc/s5n/seedboxes/root.yaml`, its `storage.data.path`.
+3. Point the grant at it: `$ sudoedit /etc/s5n/seedboxes/<login>.yaml`, its `storage.data.path`.
 4. Remove the volume box made, the claim before its volume. The volume is `Retain`, so
    neither step touches the files, and step 2 already moved them:
    `$ sudo k0s kubectl -n s5n-alice delete pvc s5n-alice-s5n-data`

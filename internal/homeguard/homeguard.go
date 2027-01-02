@@ -1,6 +1,6 @@
 // Package homeguard refuses a host directory box must not mount into app pods:
 // a login home named in the passwd file, a directory containing one, or a
-// directory holding .ssh, .kube or .config/box. The same host-aware check is
+// directory holding .ssh, .kube, .config/box or .config/s5n. The same check is
 // used by migration discovery, plan validation and configure/apply's path
 // checks. It reads /etc/passwd directly, not NSS (LDAP, sssd): a login home
 // known only to NSS is not matched unless a credential marker names it.
@@ -22,9 +22,9 @@ import (
 // own file to name a home the machine does not have.
 var passwdFile = "/etc/passwd"
 
-// markers are the entries whose presence says a directory is a user's home,
+// Markers are the entries whose presence says a directory is a user's home,
 // even when the passwd database does not name it.
-var markers = []string{".ssh", ".kube", filepath.Join(".config", "box")}
+var Markers = []string{".ssh", ".kube", filepath.Join(".config", "box"), filepath.Join(".config", "s5n")}
 
 // Problem returns the clause a refusal uses for dir, empty when dir is safe to
 // adopt. The check follows a link to the directory it names.
@@ -61,7 +61,7 @@ func Problem(dir string) string {
 		}
 	}
 	var held []string
-	for _, marker := range markers {
+	for _, marker := range Markers {
 		probe := filepath.Join(check, marker)
 		_, err := os.Lstat(probe)
 		switch {
@@ -127,7 +127,7 @@ const why = ": box cannot mount it into apps; moving the data trees out of it me
 // when it is neither.
 func markerInPath(check string) string {
 	slash := filepath.ToSlash(check)
-	for _, marker := range markers {
+	for _, marker := range Markers {
 		ms := filepath.ToSlash(marker)
 		if strings.HasSuffix(slash, "/"+ms) || strings.Contains(slash, "/"+ms+"/") {
 			return ms

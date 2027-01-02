@@ -84,7 +84,7 @@ func OpenOwned(dir string, uid int) (*Anchor, error) {
 	if int(st.Uid) != uid {
 		// Root's directory is only trusted when the user could not have led box to
 		// it: a link that user swapped in above it names any root-owned directory.
-		if err := rootsAlone(dir); err != nil {
+		if err := RootsAlone(dir); err != nil {
 			anchor.Close()
 			return nil, err
 		}
@@ -109,7 +109,7 @@ func CheckOwned(dir string, uid int) error {
 // nobody else (a sticky one, like /tmp, only by an entry's own owner, which the next
 // step checks). A check by path is sound here because nothing it passes can change
 // without root.
-func rootsAlone(dir string) error {
+func RootsAlone(dir string) error {
 	resolved, err := filepath.EvalSymlinks(filepath.Dir(dir))
 	if err != nil {
 		return named(dir, err)
@@ -138,6 +138,62 @@ func rootKeeps(info fs.FileInfo) bool {
 	return ok && st.Uid == 0 && !writable
 }
 
+func ownedAloneOffender(dir string, uid int) (string, fs.FileInfo, error) {
+	dir = filepath.Clean(dir)
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", nil, named(dir, err)
+	}
+	for _, path := range [][]string{ancestors(dir), ancestors(resolved)} {
+		for _, at := range path {
+			info, err := os.Lstat(at)
+			if err != nil {
+				return "", nil, named(dir, err)
+			}
+			if info.Mode()&fs.ModeSymlink != 0 {
+				continue
+			}
+			if !ownerKeeps(info, uid) {
+				return at, info, nil
+			}
+		}
+	}
+	return "", nil, nil
+}
+
+func OwnedAlone(dir string, uid int) error {
+	at, _, err := ownedAloneOffender(dir, uid)
+	if err != nil {
+		return err
+	}
+	if at != "" {
+		return fmt.Errorf("%s is not kept by root or the owner alone. Give it to root or the owner and keep it private", at)
+	}
+	return nil
+}
+
+func SharedWithOthers(dir string, uid int) (string, bool) {
+	at, info, err := ownedAloneOffender(dir, uid)
+	if err != nil || at == "" {
+		return "", false
+	}
+	if info.Mode()&fs.ModeSticky == 0 && info.Mode().Perm()&0o022 != 0 {
+		return at, true
+	}
+	return "", false
+}
+
+func ownerKeeps(info fs.FileInfo, uid int) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || (st.Uid != 0 && int(st.Uid) != uid) {
+		return false
+	}
+	if info.Mode()&fs.ModeSticky != 0 {
+		return false
+	}
+	return info.Mode().Perm()&0o022 == 0
+}
+
 // ancestors is dir and every directory above it, from / down.
 func ancestors(dir string) []string {
 	var out []string
@@ -160,7 +216,7 @@ func RootFile(path string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file: a unit runs the file itself, never a link to one", path)
 	}
-	if err := rootsAlone(path); err != nil {
+	if err := RootsAlone(path); err != nil {
 		return err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
@@ -194,7 +250,7 @@ func RootLink(path string) (string, error) {
 	}
 	named = filepath.Clean(named)
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != 0 || rootsAlone(path) != nil {
+	if !ok || st.Uid != 0 || RootsAlone(path) != nil {
 		return "", fmt.Errorf("%s is a link someone other than root could change: point the source at %s instead",
 			path, named)
 	}

@@ -30,3 +30,7 @@ const SeedboxName = "seedboxes"
 
 // SeedboxDir holds one grant per user, root-owned and root-written.
 const SeedboxDir = Dir + "/" + SeedboxName
+
+const MoveName = "seedbox-move.json"
+
+const MovePath = Dir + "/" + MoveName

@@ -23,9 +23,16 @@ OLD_BOX_NAMING_FORMAT='{Series Title} - S{season:00}E{episode:00} - s5n-e2e-old-
 OLD_BOX_TORRENT=s5n-e2e-old-box.bin
 PUBLISHED_CHARTS_REPO=oci://ghcr.io/swizzin/charts/s5n
 BOX_RELEASES_URL=https://github.com/swizzin/s5n/releases/download
+OLD_BOX_ROLLBACK=0.9.19
 
-GRANT_FILE=/etc/s5n/seedboxes/root.yaml
-VALUES_FILE=/root/.config/box/values.yaml
+OLD_GRANT_FILE=/etc/s5n/seedboxes/root.yaml
+OLD_VALUES_FILE=/root/.config/box/values.yaml
+GRANT_FILE=$OLD_GRANT_FILE
+VALUES_FILE=$OLD_VALUES_FILE
+MOVED_GRANT_FILE=""
+MOVED_VALUES_FILE=""
+MOVE_RECORD=/etc/s5n/seedbox-move.json
+MOVE_UNIT=/etc/systemd/system/box-update.service
 RECORD_FILE=/etc/s5n/cluster.yaml
 HELM_KUBECONFIG=$K0S_KUBECONFIG
 OCIMIRROR=$WORK/ocimirror
@@ -34,6 +41,220 @@ OB_PF_PORT=""
 OB_CHART_PROXY_PID=""
 OB_CHART_PROXY_PORT=""
 BOX_CHART_REPO=""
+
+old_box_file_present() {
+  local path=$1 what=$2 parent listing
+  [ -f "$path" ] && return 0
+  parent=$(dirname "$path")
+  listing=$(find "$parent" -mindepth 1 -maxdepth 1 -printf '%M %u:%g %f;' 2>&1 || true)
+  echo "  ${what} is not a file at ${path}; ${parent} holds: ${listing}"
+  fail=1
+  return 1
+}
+
+old_box_absent() {
+  local path=$1 what=$2 found
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    found=$(stat -c '%A %u:%g %s bytes %N' -- "$path" 2>&1 || true)
+    echo "  ${what} is still there at ${path}: ${found}"
+    fail=1
+  fi
+}
+
+old_box_owner() {
+  local path=$1 what=$2 want=$3 got
+  old_box_file_present "$path" "$what" || return 0
+  got=$(stat -c '%u:%g' "$path" 2>&1 || true)
+  if [ "$got" != "$want" ]; then
+    echo "  ${what} at ${path} is owned ${got}, want ${want}"
+    fail=1
+  fi
+}
+
+old_box_unit_paths() {
+  local label=$1 want_grant=$2 want_values=$3 got got_grant got_values
+  if [ ! -f "$MOVE_UNIT" ]; then
+    echo "  ${label}: no unit file at ${MOVE_UNIT}; /etc/systemd/system holds: $(find /etc/systemd/system -mindepth 1 -maxdepth 1 -printf '%f ' 2>&1 || true)"
+    fail=1
+    return 0
+  fi
+  if ! got=$(python3 - "$MOVE_UNIT" "$BOX" <<'PY' 2>&1
+import shlex, sys
+text = open(sys.argv[1]).read()
+box = sys.argv[2]
+grant = values = ""
+for line in text.splitlines():
+    if not line.startswith("ExecStart="):
+        continue
+    args = shlex.split(line[len("ExecStart="):])
+    if not args or args[0] != box:
+        continue
+    i = 1
+    while i < len(args):
+        if args[i] == "--grant" and i + 1 < len(args):
+            grant = args[i + 1]
+            i += 2
+            continue
+        if args[i] == "--values" and i + 1 < len(args):
+            values = args[i + 1]
+            i += 2
+            continue
+        i += 1
+print(grant)
+print(values)
+PY
+  ); then
+    echo "  ${label}: could not read ${MOVE_UNIT}: ${got}"
+    fail=1
+    return 0
+  fi
+  got_grant=$(printf '%s\n' "$got" | sed -n 1p)
+  got_values=$(printf '%s\n' "$got" | sed -n 2p)
+  if [ "$got_grant" != "$want_grant" ] || [ "$got_values" != "$want_values" ]; then
+    echo "  ${label}: the unit names --grant '${got_grant}' --values '${got_values}', want '${want_grant}' and '${want_values}'"
+    fail=1
+    return 0
+  fi
+  echo "  ${label}: the unit names --grant ${got_grant} --values ${got_values}"
+}
+
+old_box_kept() {
+  local label=$1 old=$2 new=$3 mode=$4 out
+  old_box_file_present "$old" "${label} snapshot" || return 0
+  old_box_file_present "$new" "${label} file" || return 0
+  if ! out=$(python3 - "$old" "$new" "$mode" <<'PY' 2>&1
+import sys
+import yaml
+
+old = yaml.safe_load(open(sys.argv[1])) or {}
+new = yaml.safe_load(open(sys.argv[2])) or {}
+grant = sys.argv[3] == "grant"
+
+
+def strip(node, path=()):
+    if isinstance(node, dict):
+        kept = {}
+        for key, value in node.items():
+            if grant and key == "enabled" and path and path[0] == "apps":
+                continue
+            value = strip(value, path + (key,))
+            if isinstance(value, dict) and not value:
+                continue
+            kept[key] = value
+        return kept
+    if isinstance(node, list):
+        return [strip(value, path + ("[]",)) for value in node]
+    return node
+
+
+def diff(before, after, path=""):
+    if isinstance(before, dict):
+        if not isinstance(after, dict):
+            return ["%s: was %r, now %r" % (path or "<root>", before, after)]
+        out = []
+        for key, value in before.items():
+            here = "%s.%s" % (path, key) if path else str(key)
+            if key not in after:
+                out.append("%s is gone" % here)
+            else:
+                out.extend(diff(value, after[key], here))
+        return out
+    if isinstance(before, list):
+        if before != after:
+            return ["%s: was %r, now %r" % (path, before, after)]
+        return []
+    if before != after:
+        return ["%s: was %r, now %r" % (path, before, after)]
+    return []
+
+
+if grant:
+    old = strip(old)
+problems = diff(old, new)
+if problems:
+    print("; ".join(problems[:5]))
+PY
+  ); then
+    echo "  ${label}: could not compare ${old} with ${new}: ${out}"
+    fail=1
+    return 0
+  fi
+  if [ -n "$out" ]; then
+    echo "  ${label}: ${new} lost content from ${old}: ${out}"
+    fail=1
+  fi
+}
+
+old_box_yaml_path_present() {
+  local file=$1 label=$2 keypath=$3 out
+  old_box_file_present "$file" "$label" || return 0
+  if ! out=$(python3 - "$file" "$keypath" <<'PY' 2>&1
+import sys
+import yaml
+
+try:
+    doc = yaml.safe_load(open(sys.argv[1])) or {}
+except Exception as err:
+    print("unreadable: %s" % err)
+    raise SystemExit(1)
+cur = doc
+for part in sys.argv[2].split("."):
+    if not isinstance(cur, dict) or part not in cur:
+        print("%s is absent; top-level keys: %s" % (sys.argv[2], ", ".join(sorted(doc.keys()))))
+        raise SystemExit(1)
+    cur = cur[part]
+print("value %r" % (cur,))
+PY
+  ); then
+    echo "  ${label}: ${out:-could not read ${file}}"
+    fail=1
+    return 0
+  fi
+  echo "  ${label}: ${keypath} present (${out})"
+}
+
+old_box_record_matches() {
+  local label=$1 grant=$2 values=$3 out
+  if [ ! -f "$MOVE_RECORD" ]; then
+    echo "  ${label}: no move record at ${MOVE_RECORD}; /etc/s5n holds: $(find /etc/s5n -mindepth 1 -maxdepth 1 -printf '%f ' 2>&1 || true)"
+    fail=1
+    return 0
+  fi
+  if ! out=$(python3 - "$MOVE_RECORD" "$grant" "$values" <<'PY' 2>&1
+import hashlib
+import json
+import sys
+
+path, grant, values = sys.argv[1:4]
+try:
+    rec = json.load(open(path))
+except Exception as err:
+    print("unreadable record: %s" % err)
+    raise SystemExit(1)
+problems = []
+if rec.get("new_grant") != grant:
+    problems.append("new_grant is %r, want %r" % (rec.get("new_grant"), grant))
+if rec.get("new_values") != values:
+    problems.append("new_values is %r, want %r" % (rec.get("new_values"), values))
+try:
+    digest = hashlib.sha256(open(values, "rb").read()).hexdigest()
+except OSError as err:
+    problems.append("cannot read %s: %s" % (values, err))
+else:
+    if rec.get("values_sha256") != digest:
+        problems.append("values sha256 is %s, record copied %s" % (digest, rec.get("values_sha256")))
+if problems:
+    print("; ".join(problems))
+    raise SystemExit(1)
+print("values sha256 %s as recorded; new_grant %s, new_values %s" % (digest, grant, values))
+PY
+  ); then
+    echo "  ${label}: the move record does not match the files: ${out}"
+    fail=1
+    return 0
+  fi
+  echo "  ${label}: ${out}"
+}
 
 old_box_tree_release() { # old_box_tree_release <chart version>
   local chart=$1 published
@@ -699,11 +920,18 @@ old_box() {
   local old_root old_leaf old_leaf_ca old_root_fp old_leaf_fp new_root new_leaf new_leaf_ca new_root_fp new_leaf_fp
   local check_before update_started update_code old_box_dir version_dir box_dir
   local cert_name old_status_code job_start job_done job_image
+  local home1000 configure_code rollback_code
+  local before_rollback_grant before_rollback_values got_old_grant got_old_values
 
   case "$(uname -m)" in
     x86_64 | amd64) : ;;
     *) fatal "e2e-k0s old-box runs on amd64 only: $(uname -m) has no published old-box proof" ;;
   esac
+  home1000=$(getent passwd 1000 | cut -d: -f6 || true)
+  [ -n "$home1000" ] ||
+    { echo "uid 1000 has no passwd home, so the moved settings path is unknown"; fail=1; return 0; }
+  MOVED_GRANT_FILE=/etc/s5n/seedboxes/${LOGIN}.yaml
+  MOVED_VALUES_FILE=${home1000}/.config/s5n/values.yaml
   echo "  tree release ${TREE_RELEASE}, old box ${UPGRADE_FROM}, stone ${OLD_BOX_STONE}"
 
   log "the platform pins this tree installs"
@@ -810,6 +1038,12 @@ old_box() {
     { echo "box ${UPGRADE_FROM} status exited ${old_status_code}"; fail=1; return 0; }
   echo "  old install: box ${installed}, chart ${chart}, every app Ready, wiring ok"
 
+  old_box_file_present "$WORK/old-box-units/box-update.service" "old bootstrap timer unit" ||
+    return 0
+  install -m 0644 "$WORK/old-box-units/box-update.service" "$MOVE_UNIT" ||
+    { echo "could not install the old bootstrap unit at ${MOVE_UNIT}"; fail=1; return 0; }
+  old_box_unit_paths "before the update" "$GRANT_FILE" "$VALUES_FILE"
+
   # ---- the state the update has to keep ------------------------------------
   log "old state: grant shape, peers port, Sonarr naming, a torrent, the login and TLS"
   old_box_grant_old_shape || { fail=1; return 0; }
@@ -893,6 +1127,8 @@ EOF
   check_before=$(old_box_release_state)
   values_before=$(sha256sum "$VALUES_FILE" | awk '{print $1}')
   grant_before=$(sha256sum "$GRANT_FILE" | awk '{print $1}')
+  cp "$VALUES_FILE" "$WORK/old-box-values-before.yaml" || { echo "could not snapshot the old values file"; fail=1; return 0; }
+  cp "$GRANT_FILE" "$WORK/old-box-grant-before.yaml" || { echo "could not snapshot the old grant"; fail=1; return 0; }
   check_code=0
   timeout --kill-after=30 180 "$BOX" update --check \
     --chart-repo "$BOX_CHART_REPO" --chart-releases "$CHART_RELEASES" \
@@ -945,6 +1181,20 @@ EOF
     fail=1
   fi
   [ "$fail" = 0 ] || return 0
+
+  log "after the update: the grant and settings are at the new paths"
+  old_box_file_present "$MOVED_GRANT_FILE" "moved grant" || return 0
+  old_box_file_present "$MOVED_VALUES_FILE" "moved values" || return 0
+  old_box_owner "$MOVED_GRANT_FILE" "moved grant" "0:0"
+  old_box_owner "$MOVED_VALUES_FILE" "moved values" "1000:1000"
+  old_box_absent "$OLD_GRANT_FILE" "old grant"
+  old_box_absent "$OLD_VALUES_FILE" "old values"
+  old_box_record_matches "after the update" "$MOVED_GRANT_FILE" "$MOVED_VALUES_FILE"
+  old_box_kept "after the update" "$WORK/old-box-grant-before.yaml" "$MOVED_GRANT_FILE" grant
+  old_box_kept "after the update" "$WORK/old-box-values-before.yaml" "$MOVED_VALUES_FILE" values
+  old_box_unit_paths "after the update" "$MOVED_GRANT_FILE" "$MOVED_VALUES_FILE"
+  GRANT_FILE=$MOVED_GRANT_FILE
+  VALUES_FILE=$MOVED_VALUES_FILE
 
   # ---- the final state ------------------------------------------------------
   log "after the update: chart, box, platform pins, wiring and the node"
@@ -1061,5 +1311,110 @@ PY
 
   [ -z "$(old_box_find_stone_dirs)" ] ||
     { echo "the update left a stone directory under /var/lib/s5n: $(old_box_find_stone_dirs)"; fail=1; }
+
+  log "rollback to box ${OLD_BOX_ROLLBACK}: fetch it, keep it as box.previous, change a setting, roll back"
+  version_dir="$WORK/published-box-${OLD_BOX_ROLLBACK}"
+  fetch_published_box "$OLD_BOX_ROLLBACK" "$version_dir" --verify-signature ||
+    fatal "could not fetch and verify box-v${OLD_BOX_ROLLBACK}"
+  install -m 0755 "$version_dir/box-linux-amd64" "${BOX}.previous" ||
+    fatal "could not install box-v${OLD_BOX_ROLLBACK} at ${BOX}.previous"
+
+  configure_code=0
+  timeout --kill-after=30 300 "$BOX" configure --yes --qbittorrent-preset none \
+    --chart-repo "$BOX_CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    >"$WORK/old-box-configure.txt" 2>&1 || configure_code=$?
+  cat "$WORK/old-box-configure.txt"
+  [ "$configure_code" = 0 ] ||
+    { echo "box configure --qbittorrent-preset none exited ${configure_code}"; fail=1; return 0; }
+  old_box_absent "$OLD_GRANT_FILE" "old grant after configure"
+  old_box_absent "$OLD_VALUES_FILE" "old values after configure"
+  old_box_yaml_path_present "$MOVED_VALUES_FILE" "before --rollback-box" "apps.qbittorrent.preset"
+
+  before_rollback_grant=$(sha256sum "$MOVED_GRANT_FILE" | awk '{print $1}')
+  before_rollback_values=$(sha256sum "$MOVED_VALUES_FILE" | awk '{print $1}')
+  rollback_code=0
+  timeout --kill-after=30 180 "$BOX" update --rollback-box \
+    >"$WORK/old-box-rollback.txt" 2>&1 || rollback_code=$?
+  cat "$WORK/old-box-rollback.txt"
+  [ "$rollback_code" = 0 ] ||
+    { echo "box update --rollback-box exited ${rollback_code}"; fail=1; return 0; }
+  installed=$("$BOX" version)
+  [ "$installed" = "$OLD_BOX_ROLLBACK" ] ||
+    { echo "${BOX} reports '${installed}' after --rollback-box, want ${OLD_BOX_ROLLBACK}"; fail=1; return 0; }
+
+  GRANT_FILE=$OLD_GRANT_FILE
+  VALUES_FILE=$OLD_VALUES_FILE
+  log "after --rollback-box: box ${OLD_BOX_ROLLBACK}, the old paths, the setting and the unit"
+  old_box_file_present "$GRANT_FILE" "rolled-back grant" || return 0
+  old_box_file_present "$VALUES_FILE" "rolled-back values" || return 0
+  old_box_owner "$GRANT_FILE" "rolled-back grant" "0:0"
+  old_box_owner "$VALUES_FILE" "rolled-back values" "0:0"
+  old_box_absent "$MOVED_GRANT_FILE" "moved grant after --rollback-box"
+  old_box_absent "$MOVED_VALUES_FILE" "moved values after --rollback-box"
+  old_box_absent "$MOVE_RECORD" "move record after --rollback-box"
+  old_box_yaml_path_present "$VALUES_FILE" "after --rollback-box" "apps.qbittorrent.preset"
+  got_old_grant=$(sha256sum "$GRANT_FILE" | awk '{print $1}')
+  got_old_values=$(sha256sum "$VALUES_FILE" | awk '{print $1}')
+  [ "$got_old_grant" = "$before_rollback_grant" ] ||
+    { echo "rolled-back grant sha256 ${got_old_grant}, moved grant was ${before_rollback_grant}"; fail=1; }
+  [ "$got_old_values" = "$before_rollback_values" ] ||
+    { echo "rolled-back values sha256 ${got_old_values}, moved values was ${before_rollback_values}"; fail=1; }
+  old_box_unit_paths "after --rollback-box" "$OLD_GRANT_FILE" "$OLD_VALUES_FILE"
+  old_box_grant_new_shape || fail=1
+
+  old_status_code=0
+  timeout --kill-after=30 120 "$BOX" status >"$WORK/old-box-status-rollback.txt" 2>&1 || old_status_code=$?
+  cat "$WORK/old-box-status-rollback.txt"
+  [ "$old_status_code" = 0 ] ||
+    { echo "box ${OLD_BOX_ROLLBACK} status exited ${old_status_code} after --rollback-box"; fail=1; }
+
+  log "install this build again and run its update: the new paths and the setting are back"
+  install -m 0755 "$WORK/box" "$BOX" ||
+    { echo "could not reinstall the tree box at ${BOX}"; fail=1; return 0; }
+  installed=$("$BOX" version)
+  [ "$installed" = "$CHART_VERSION" ] ||
+    { echo "${BOX} reports '${installed}' after reinstalling this build, want ${CHART_VERSION}"; fail=1; return 0; }
+  update_code=0
+  timeout --kill-after=30 300 "$BOX" update --yes \
+    --chart-repo "$BOX_CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --chart-version "$TREE_RELEASE" \
+    --box-releases "$BOX_RELEASES_URL_LOCAL" >"$WORK/old-box-update-again.txt" 2>&1 || update_code=$?
+  cat "$WORK/old-box-update-again.txt"
+  [ "$update_code" = 0 ] ||
+    { echo "the update after --rollback-box exited ${update_code}"; fail=1; return 0; }
+
+  GRANT_FILE=$MOVED_GRANT_FILE
+  VALUES_FILE=$MOVED_VALUES_FILE
+  old_box_file_present "$GRANT_FILE" "re-moved grant" || return 0
+  old_box_file_present "$VALUES_FILE" "re-moved values" || return 0
+  old_box_owner "$GRANT_FILE" "re-moved grant" "0:0"
+  old_box_owner "$VALUES_FILE" "re-moved values" "1000:1000"
+  old_box_absent "$OLD_GRANT_FILE" "old grant after the second update"
+  old_box_absent "$OLD_VALUES_FILE" "old values after the second update"
+  old_box_yaml_path_present "$VALUES_FILE" "after the second update" "apps.qbittorrent.preset"
+  old_box_unit_paths "after the second update" "$MOVED_GRANT_FILE" "$MOVED_VALUES_FILE"
+  old_box_grant_new_shape || fail=1
+  old_box_values_new_shape || fail=1
+  old_box_kept "after the second update" "$WORK/old-box-grant-before.yaml" "$GRANT_FILE" grant
+  old_box_kept "after the second update" "$WORK/old-box-values-before.yaml" "$VALUES_FILE" values
+
+  log "after the second update: the apps still answer as this scenario checks them"
+  old_box_apps_ready "after the second update" || return 0
+  old_box_login "after the second update" "$new_root"
+  old_box_sonarr_naming check
+  old_box_torrent_check "after the second update"
+  old_box_peers_port "after the second update" "$OLD_PEERS_PORT"
+  old_status_code=0
+  timeout --kill-after=30 120 "$BOX" status >"$WORK/old-box-status-again.txt" 2>&1 || old_status_code=$?
+  cat "$WORK/old-box-status-again.txt"
+  [ "$old_status_code" = 0 ] ||
+    { echo "box status after the second update exited ${old_status_code}"; fail=1; }
+  grep -qF "s5n ${TREE_RELEASE}" "$WORK/old-box-status-again.txt" ||
+    { echo "box status after the second update does not report release ${TREE_RELEASE}"; fail=1; }
+  for app in "${app_list[@]}"; do
+    grep -Eq "${app} +.*ready" "$WORK/old-box-status-again.txt" ||
+      { echo "box status after the second update has no ready row for ${app}"; fail=1; }
+  done
+  old_box_assert_guard || fail=1
   echo "  old-box leg complete"
 }

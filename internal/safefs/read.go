@@ -24,7 +24,7 @@ func ReadFile(path string, limit int64) ([]byte, fs.FileMode, error) {
 		data []byte
 		mode fs.FileMode
 	}
-	got, err := within(path, readWait, func() (result, error) {
+	got, err := Within(path, func() (result, error) {
 		data, mode, err := readFile(path, limit)
 		return result{data, mode}, err
 	})
@@ -42,6 +42,10 @@ func ReadFile(path string, limit int64) ([]byte, fs.FileMode, error) {
 		return nil, 0, err
 	}
 	return got.data, got.mode, nil
+}
+
+func Within[T any](path string, f func() (T, error)) (T, error) {
+	return within(path, readWait, f)
 }
 
 func within[T any](path string, wait time.Duration, f func() (T, error)) (T, error) {

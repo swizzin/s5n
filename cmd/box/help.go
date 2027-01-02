@@ -19,7 +19,7 @@ const docsSite = "https://s5n.swizzin.ltd"
 
 // valuesUsage is --values on every command: the default is the person's own file, so it is
 // written the way they would type it rather than the path this process resolved.
-const valuesUsage = "your values file (default: ~/.config/box/values.yaml)"
+const valuesUsage = "your values file (default: the seedbox's own)"
 
 // helpRow is two columns: an example and what it does, or an argument and what it is.
 type helpRow struct{ left, right string }

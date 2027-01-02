@@ -125,7 +125,8 @@ self-updating, use `--hold-box` or set `update.hold-box` in `/etc/s5n/box.yaml`.
 A held box still updates the seedbox and its apps, up to the newest release it can
 install. A release that needs a newer box is skipped until you let box update.
 
-`box update --rollback-box` reverts to the previous box version.
+`box update --rollback-box` reverts to the previous box version. If that version expects
+the grant and values file at their [old paths](/guides/configure/), box moves them back first.
 
 ## Status
 

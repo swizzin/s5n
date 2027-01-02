@@ -576,7 +576,7 @@ func preflightHomeMoves(p *plan.Plan, env Env, data *safefs.Anchor, j *Journal) 
 		}
 	}
 	if j == nil || j.Link == nil || j.Link.Phase != linkCreated {
-		if werr := homelink.Writable(home, env.PUID, env.PGID); werr != nil {
+		if werr := homelink.Writable(home, ".", env.PUID, env.PGID); werr != nil {
 			items = append(items, fmt.Sprintf("homeMoves: uid %d can't write to %s, and apply creates the ~/data link there as that user: %v", env.PUID, home, werr))
 		}
 	}

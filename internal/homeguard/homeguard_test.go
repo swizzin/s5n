@@ -29,13 +29,13 @@ func TestProblemNamesALoginHomeFromPasswd(t *testing.T) {
 
 func TestProblemNamesCredentialMarkers(t *testing.T) {
 	dir := t.TempDir()
-	for _, marker := range []string{".ssh", ".kube", filepath.Join(".config", "box")} {
+	for _, marker := range []string{".ssh", ".kube", filepath.Join(".config", "box"), filepath.Join(".config", "s5n")} {
 		if err := os.MkdirAll(filepath.Join(dir, marker), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got := Problem(dir)
-	for _, want := range []string{"holds .config/box, .kube, .ssh", "box cannot mount it into apps", "repointing each app's paths to them", "swizzin reader does the move itself"} {
+	for _, want := range []string{"holds .config/box, .config/s5n, .kube, .ssh", "box cannot mount it into apps", "repointing each app's paths to them", "swizzin reader does the move itself"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("Problem = %q, want %q", got, want)
 		}
@@ -120,7 +120,7 @@ func TestReadPasswdKeepsAnEntryWithAnEmptyHome(t *testing.T) {
 
 func TestProblemRefusesACredentialDirectoryItself(t *testing.T) {
 	base := t.TempDir()
-	for _, marker := range []string{".ssh", ".kube", filepath.Join(".config", "box")} {
+	for _, marker := range []string{".ssh", ".kube", filepath.Join(".config", "box"), filepath.Join(".config", "s5n")} {
 		cred := filepath.Join(base, marker)
 		if err := os.MkdirAll(cred, 0o700); err != nil {
 			t.Fatal(err)

@@ -365,7 +365,7 @@ func TestTheInstallerSchedulesTheTimerLast(t *testing.T) {
 	inst.record = new(string)
 	*inst.record = "/etc/s5n/cluster.yaml"
 	iflg := &initFlags{grantPath: o.grantPath, valuesPath: o.valuesPath}
-	if err := fin.run(context.Background(), inst, iflg, &say.Plain{W: &bytes.Buffer{}}); err != nil {
+	if err := fin.run(context.Background(), inst, iflg, o, &say.Plain{W: &bytes.Buffer{}}); err != nil {
 		t.Fatalf("the install's last step: %v", err)
 	}
 	if want := "install timer"; strings.Join(order, " ") != want {
@@ -393,12 +393,36 @@ func TestTheInstallerSchedulesTheTimerLast(t *testing.T) {
 			return nil, nil
 		},
 	}
-	err := failed.run(context.Background(), inst, iflg, &say.Plain{W: &bytes.Buffer{}})
+	err := failed.run(context.Background(), inst, iflg, o, &say.Plain{W: &bytes.Buffer{}})
 	if !errors.Is(err, stopped) {
 		t.Fatalf("a failed install = %v, want the install's own error", err)
 	}
 	if want := "install"; strings.Join(order, " ") != want {
 		t.Errorf("a box that never finished went %q, want %q: it must not be on a schedule", strings.Join(order, " "), want)
+	}
+}
+
+func TestTheInstallerHandsTheMovedPathsBack(t *testing.T) {
+	o, inst := installFlagSet(t)
+	inst.record = new(string)
+	*inst.record = "/etc/s5n/cluster.yaml"
+	movedGrant, movedValues := "/etc/s5n/seedboxes/someone.yaml", "/home/someone/.config/s5n/values.yaml"
+	iflg := &initFlags{grantPath: new(string), valuesPath: new(string)}
+	*iflg.grantPath, *iflg.valuesPath = *o.grantPath, *o.valuesPath
+	fin := installFinish{
+		adopt: func(context.Context) error {
+			*iflg.grantPath, *iflg.valuesPath = movedGrant, movedValues
+			return nil
+		},
+		schedule: func(context.Context, string, string, string, string, say.Reporter) ([]say.Row, []say.Row) {
+			return nil, nil
+		},
+	}
+	if err := fin.run(context.Background(), inst, iflg, o, &say.Plain{W: &bytes.Buffer{}}); err != nil {
+		t.Fatalf("the install's last step: %v", err)
+	}
+	if *o.grantPath != movedGrant || *o.valuesPath != movedValues {
+		t.Fatalf("migrate apply paths = %q, %q, want moved %q, %q", *o.grantPath, *o.valuesPath, movedGrant, movedValues)
 	}
 }
 

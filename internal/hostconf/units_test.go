@@ -91,6 +91,14 @@ func (f *fakeUnits) RemoveGuard(context.Context) (bool, error) {
 	return true, nil
 }
 
+func (f *fakeUnits) ReadUpdatePaths() (grant, values string, ok bool, err error) {
+	return "", "", false, nil
+}
+
+func (f *fakeUnits) SetUpdatePaths(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 // The first run installs both files and starts the timer; a re-run whose bytes are
 // the same does neither.
 func TestInstallWritesThenEnables(t *testing.T) {
@@ -238,5 +246,129 @@ func TestDirUnitsInstallAndRemoveTheGuard(t *testing.T) {
 	}
 	if removed, _ := u.RemoveGuard(context.Background()); removed {
 		t.Error("RemoveGuard on a host with no unit reported a change")
+	}
+}
+
+func TestSetUpdateUnitChangesOnlyTheTwoPaths(t *testing.T) {
+	dir := t.TempDir()
+	service, timer := UnitFiles("/usr/local/bin/box", "/etc/s5n/cluster.yaml",
+		"/etc/s5n/seedboxes/root.yaml", "/root/.config/box/values.yaml")
+	u := DirUnits{Dir: dir, ReloadWith: func(context.Context) error { return nil }}
+	if changed, err := u.Install(service, timer); err != nil || !changed {
+		t.Fatalf("Install = %v, %v", changed, err)
+	}
+	reloads := 0
+	u.ReloadWith = func(context.Context) error { reloads++; return nil }
+	grant, values, ok, err := u.ReadUpdatePaths()
+	if err != nil || !ok || grant != "/etc/s5n/seedboxes/root.yaml" || values != "/root/.config/box/values.yaml" {
+		t.Fatalf("ReadUpdatePaths = %q, %q, %v, %v", grant, values, ok, err)
+	}
+	changed, err := u.SetUpdatePaths(context.Background(), "/etc/s5n/seedboxes/alice.yaml", "/home/alice/.config/s5n/values.yaml")
+	if err != nil || !changed || reloads != 1 {
+		t.Fatalf("SetUpdatePaths = %v, %v, reloads %d", changed, err, reloads)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, ServiceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[Unit]
+Description=s5n: check for a newer release
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# An update can wait out an app's thirty-minute startup budget.
+TimeoutStartSec=0
+ExecStart=/usr/local/bin/box update --timer --record /etc/s5n/cluster.yaml --grant /etc/s5n/seedboxes/alice.yaml --values /home/alice/.config/s5n/values.yaml 
+`
+	if string(got) != want {
+		t.Fatalf("service after rewrite:\n%s\nwant:\n%s", got, want)
+	}
+	changed, err = u.SetUpdatePaths(context.Background(), "/etc/s5n/seedboxes/alice.yaml", "/home/alice/.config/s5n/values.yaml")
+	if err != nil || changed || reloads != 2 {
+		t.Fatalf("same paths: changed %v, err %v, reloads %d, want a reload of the existing unit", changed, err, reloads)
+	}
+}
+
+func TestUpdateUnitMissingWritesAndReloadsNothing(t *testing.T) {
+	dir := t.TempDir()
+	u := DirUnits{Dir: dir, ReloadWith: func(context.Context) error {
+		t.Error("reloaded systemd with no unit")
+		return nil
+	}}
+	if _, _, ok, err := u.ReadUpdatePaths(); err != nil || ok {
+		t.Fatalf("ReadUpdatePaths on no unit = %v, %v", ok, err)
+	}
+	changed, err := u.SetUpdatePaths(context.Background(), "/a", "/b")
+	if err != nil || changed {
+		t.Fatalf("SetUpdatePaths on no unit = %v, %v", changed, err)
+	}
+}
+
+func TestUpdateUnitRefusesAnUnreadableExecStart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ServiceFile)
+	if err := os.WriteFile(path, []byte("[Service]\nExecStart=/usr/bin/box update --grant\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ReadUpdateUnit(dir); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("ReadUpdateUnit = %v, want an error naming %s", err, path)
+	}
+	if err := os.WriteFile(path, []byte("[Service]\nType=oneshot\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ReadUpdateUnit(dir); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("ReadUpdateUnit without ExecStart = %v, want an error naming %s", err, path)
+	}
+}
+
+func TestUpdateUnitReadsMissingPathsAsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ServiceFile)
+	if err := os.WriteFile(path, []byte("[Service]\nExecStart=/usr/bin/box update --timer --grant /a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	grant, values, ok, err := ReadUpdateUnit(dir)
+	if err != nil || !ok || grant != "/a" || values != "" {
+		t.Fatalf("ReadUpdateUnit = %q, %q, %v, %v, want /a and an empty values path", grant, values, ok, err)
+	}
+	if err := os.WriteFile(path, []byte("[Service]\nExecStart=/usr/bin/box update --timer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	grant, values, ok, err = ReadUpdateUnit(dir)
+	if err != nil || !ok || grant != "" || values != "" {
+		t.Fatalf("ReadUpdateUnit = %q, %q, %v, %v, want both empty", grant, values, ok, err)
+	}
+}
+
+func TestSetUpdateUnitLeavesAMissingFlagOut(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ServiceFile)
+	original := "[Service]\nType=oneshot\nExecStart=/usr/bin/box update --timer --record /r --grant /old\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := SetUpdateUnit(dir, "/new", "/values")
+	if err != nil || !changed {
+		t.Fatalf("SetUpdateUnit = %v, %v, want changed", changed, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[Service]\nType=oneshot\nExecStart=/usr/bin/box update --timer --record /r --grant /new\n"
+	if string(got) != want {
+		t.Fatalf("unit after rewrite:\n%s\nwant:\n%s", got, want)
+	}
+	if err := os.WriteFile(path, []byte("[Service]\nExecStart=/usr/bin/box update --timer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = SetUpdateUnit(dir, "/new", "/values")
+	if err != nil || changed {
+		t.Fatalf("SetUpdateUnit with no flags = %v, %v, want nothing changed", changed, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "[Service]\nExecStart=/usr/bin/box update --timer\n" {
+		t.Fatalf("unit with no flags changed: %q, %v", got, err)
 	}
 }

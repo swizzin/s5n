@@ -24,7 +24,7 @@ it on its next `box update`, with no change to your values file.
 
 ## Turning it off
 
-To turn it off, set the following in your values file (`~/.config/box/values.yaml`) and
+To turn it off, set the following in your values file (`~/.config/s5n/values.yaml`) and
 run `box apply`:
 
 ```yaml

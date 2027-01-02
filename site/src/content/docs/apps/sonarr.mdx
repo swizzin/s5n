@@ -34,7 +34,7 @@ A second Sonarr, `sonarr-4k`, has its own library (`/data/media/tv-4k`), its own
 and its own address (`/sonarr-4k`). Which instances exist is in the grant, one entry per
 suffix and category with no `enabled` key:
 
-```yaml title="/etc/s5n/seedboxes/root.yaml"
+```yaml title="/etc/s5n/seedboxes/<login>.yaml"
 apps:
   sonarr:
     instances:
@@ -45,5 +45,5 @@ apps:
 ```
 
 Root adds the `4k` entry with `sudo box allow sonarr --instance 4k`. You turn the instance
-on in `~/.config/box/values.yaml` with `apps.sonarr.run: [sonarr, sonarr-4k]`, or with
+on in `~/.config/s5n/values.yaml` with `apps.sonarr.run: [sonarr, sonarr-4k]`, or with
 `box install sonarr --instance 4k`. Run `box apply` after editing the file.

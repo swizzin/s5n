@@ -1444,13 +1444,31 @@ type answer struct {
 	remove bool
 }
 
+var writesAsOwner = seedbox.WritesAsOwner
+
+func ensureWriteDirs(opts Options) error {
+	if err := os.MkdirAll(filepath.Dir(opts.GrantPath), 0o755); err != nil { //nolint:forbidigo // the grant lives in root's /etc/s5n/seedboxes or the --grant directory root named
+		return fmt.Errorf("create %s: %w", filepath.Dir(opts.GrantPath), err)
+	}
+	owner, err := writesAsOwner(opts.ValuesPath)
+	if err != nil {
+		return err
+	}
+	if !owner {
+		if err := os.MkdirAll(filepath.Dir(opts.ValuesPath), 0o755); err != nil { //nolint:forbidigo // settings outside the owner's home are root's own or the --values directory root named
+			return fmt.Errorf("create %s: %w", filepath.Dir(opts.ValuesPath), err)
+		}
+	}
+	return nil
+}
+
 // writeFiles splices each changed answer: only a difference is written, so hand edits
 // elsewhere survive byte for byte.
+//
+//nolint:gocognit // one function writes both files and splices every answer
 func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base map[string]any, grantAnswers, storedAnswers []answer) ([]string, []string, error) {
-	for _, dir := range []string{filepath.Dir(opts.GrantPath), filepath.Dir(opts.ValuesPath)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:forbidigo // box's two files: /etc/s5n is root's 0755, or the --grant/--values directory root named
-			return nil, nil, fmt.Errorf("create %s: %w", dir, err)
-		}
+	if err := ensureWriteDirs(opts); err != nil {
+		return nil, nil, err
 	}
 	var grantChanged, valuesChanged []string
 	// The removals go first: taking the last mount out deletes the branch a new one
