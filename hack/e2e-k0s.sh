@@ -33,7 +33,7 @@ fi
 MODE=""
 if [ "$#" -gt 0 ]; then
   case "$1" in
-    old-box) MODE=old-box ;;
+    old-box) MODE="old-box" ;;
     *)
       echo "e2e-k0s: unknown argument: $1 (want old-box)" >&2
       exit 2
@@ -85,6 +85,33 @@ log() { printf '\n==> %s  [+%ss]\n' "$*" "$SECONDS"; }
 fatal() {
   echo "e2e-k0s: $*" >&2
   exit 1
+}
+
+expect_box_files() {
+  local label=$1 grant=$2 values=$3 absent_grant=$4 absent_values=$5 found
+  if [ -f "$grant" ] && [ -f "$values" ] &&
+    [ ! -e "$absent_grant" ] && [ ! -L "$absent_grant" ] &&
+    [ ! -e "$absent_values" ] && [ ! -L "$absent_values" ]; then
+    echo "  ${label}: grant ${grant}, values ${values}"
+    return 0
+  fi
+  if [ ! -f "$grant" ]; then
+    found=$(find "$(dirname "$grant")" -mindepth 1 -maxdepth 1 -printf '%M %u:%g %f;' 2>&1 || true)
+    echo "  ${label}: the grant is not at ${grant}; $(dirname "$grant") holds: ${found}"
+  fi
+  if [ ! -f "$values" ]; then
+    found=$(find "$(dirname "$values")" -mindepth 1 -maxdepth 1 -printf '%M %u:%g %f;' 2>&1 || true)
+    echo "  ${label}: the values file is not at ${values}; $(dirname "$values") holds: ${found}"
+  fi
+  if [ -e "$absent_grant" ] || [ -L "$absent_grant" ]; then
+    found=$(stat -c '%A %u:%g %s bytes %N' -- "$absent_grant" 2>&1 || true)
+    echo "  ${label}: the grant is still at ${absent_grant}: ${found}"
+  fi
+  if [ -e "$absent_values" ] || [ -L "$absent_values" ]; then
+    found=$(stat -c '%A %u:%g %s bytes %N' -- "$absent_values" 2>&1 || true)
+    echo "  ${label}: the values file is still at ${absent_values}: ${found}"
+  fi
+  fail=1
 }
 
 # k is the cluster's client: k0s carries kubectl, so the runner installs no second one.
@@ -443,6 +470,8 @@ mkdir -p "$DATA_PATH" "$CONFIG_PATH"
 chown -R 1000:1000 "$DATA_PATH" "$CONFIG_PATH"
 getent passwd 1000 >/dev/null || useradd --uid 1000 --create-home --shell /bin/bash seedbox
 box_home=$(getent passwd 1000 | cut -d: -f6)
+MOVED_GRANT_FILE=/etc/s5n/seedboxes/${LOGIN}.yaml
+MOVED_VALUES_FILE=${box_home}/.config/s5n/values.yaml
 
 # A CI job whose image cache was restored points containerd at the local
 # pull-through registries. The drop-in sits beside the k0s config box writes, so
@@ -587,7 +616,7 @@ if [ "$bootstrap_code" != 0 ]; then
     grep -i '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || true
     echo "box's AppArmor inputs:"
     ls -ld /sys/kernel/security/apparmor /sys/module/apparmor/parameters/enabled 2>&1 || true
-    grep -n 'appArmor' /etc/s5n/seedboxes/root.yaml 2>&1 || true
+    grep -n 'appArmor' /etc/s5n/seedboxes/*.yaml 2>&1 || true
     echo "the containerd process and apparmor_parser:"
     pgrep -a -x containerd 2>/dev/null || true
     pgrep -a -x k0s 2>/dev/null || true
@@ -1267,8 +1296,8 @@ if [ "$DUAL" = 1 ]; then
     { echo "the node's addresses are '${node_ips}', want '${ADDRESS} ${ADDRESS6}'"; fail=1; }
   grep -q "set cluster6" < <(nft list table inet "$GUARD_TABLE") ||
     { echo "the guard's table has no cluster6 set"; fail=1; }
-  [ "$(grep -c "fd5a:" /etc/s5n/seedboxes/root.yaml)" -ge 3 ] ||
-    { echo "the grant does not name the IPv6 pod network for Jellyfin, Navidrome and NZBGet"; fail=1; }
+  [ "$(grep -c "fd5a:" "$MOVED_GRANT_FILE")" -ge 3 ] ||
+    { echo "the grant at ${MOVED_GRANT_FILE} does not name the IPv6 pod network for Jellyfin, Navidrome and NZBGet"; fail=1; }
   qbt_ip6=$(k -n "$NS" get pod "$qbt_pod" -o jsonpath='{.status.podIPs[1].ip}')
   echo "  ${qbt_pod} is at ${qbt_ip} and ${qbt_ip6}"
   root_code=0
@@ -1590,6 +1619,9 @@ last_check=$(python3 -c 'import json; print(json.load(open("/etc/s5n/update.json
 case "$last_check" in
   2020-*) echo "the timer's update recorded no check"; fail=1 ;;
 esac
+expect_box_files "after the timer's update (box ${CHART_VERSION})" \
+  "$MOVED_GRANT_FILE" "$MOVED_VALUES_FILE" \
+  /etc/s5n/seedboxes/root.yaml /root/.config/box/values.yaml
 
 log "box update --rollback-box: the box before the update is back"
 rollback_code=0
@@ -1599,6 +1631,23 @@ rollback_code=0
 installed=$("$BOX" version)
 [ "$installed" = "$OLDER_BOX" ] ||
   { echo "${BOX} is '${installed}' after --rollback-box, want ${OLDER_BOX}"; fail=1; }
+rollback_layout=$(python3 - "$OLDER_BOX" <<'PY' || true
+import sys
+base, sep, _ = sys.argv[1].partition("-")
+parts = tuple(int(p) for p in base.split("."))
+before = parts < (0, 10, 0) or (parts == (0, 10, 0) and sep != "")
+print("old" if before else "new")
+PY
+)
+if [ "$rollback_layout" = old ]; then
+  expect_box_files "after --rollback-box (box ${OLDER_BOX})" \
+    /etc/s5n/seedboxes/root.yaml /root/.config/box/values.yaml \
+    "$MOVED_GRANT_FILE" "$MOVED_VALUES_FILE"
+else
+  expect_box_files "after --rollback-box (box ${OLDER_BOX})" \
+    "$MOVED_GRANT_FILE" "$MOVED_VALUES_FILE" \
+    /etc/s5n/seedboxes/root.yaml /root/.config/box/values.yaml
+fi
 install -m 0755 "$WORK/box" "$BOX"
 rm -r "$UNITS/box-update.service.d"
 systemctl daemon-reload
