@@ -100,6 +100,8 @@ jobs:
           if [ -n "$unformatted" ]; then echo "gofmt needed:"; echo "$unformatted"; exit 1; fi
       - run: go vet ./...
       - run: go test -race ./...
+      - name: the tests that need root
+        run: go test -exec sudo ./internal/safefs ./internal/homelink
       # The image is distroless and ships this one binary: the wiring Job and the init
       # containers run it, and the dashboard's API server is `s5n api`. So it is the
       # standard library and this module alone -- a Helm SDK or client-go import would
