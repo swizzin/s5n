@@ -5,7 +5,7 @@ description: The two files box keeps for each seedbox, and how to change them.
 
 box keeps two files per seedbox:
 
-- **The grant,** `/etc/s5n/seedboxes/root.yaml`. Root owns it. It holds what a seedbox is
+- **The grant,** `/etc/s5n/seedboxes/<login>.yaml`. Root owns it. It holds what a seedbox is
   allowed:
   - its namespace, uid and gid
   - host paths and ports
@@ -14,13 +14,23 @@ box keeps two files per seedbox:
 
   These are the immutable aspects of a user and will help lock down the applications users
   are allowed to install in future releases.
-- **Your values,** `~/.config/box/values.yaml`. Everything else about the apps and how
+- **Your values,** `~/.config/s5n/values.yaml`. Everything else about the apps and how
   they're set up, including which allowed apps are switched on.
   - For example: an image pinned to a version, or another build of an app.
+
+`<login>` is the login name you chose, and `~` is the home of the user who owns your files.
+If that user has no Linux account, box makes a home beside your data. For data in
+`/srv/alice/data`, it is `/srv/alice/home-alice`.
+
+Older installs have these files at `/etc/s5n/seedboxes/root.yaml` and
+`~/.config/box/values.yaml`. The next `box update` will move both.
 
 Edit the values file by hand, then run `box apply`. box shows the diff and asks before
 changing anything. Running `box configure` again asks the same questions, with your current
 answers filled in. Refer to the [values reference](/reference/values/) for more information.
+
+To go back to the defaults, empty the values file. If you delete it, box stops and asks you to
+restore it, because it may be on a disk that isn't mounted.
 
 `box apply` also creates a config directory for each app instance, owned by the box's uid
 and gid. You don't need to create them yourself. The plan shows each directory before it is
