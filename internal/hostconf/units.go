@@ -48,6 +48,8 @@ type Units interface {
 	// RemoveGuard deletes the unit and, where box runs systemctl, disables and
 	// stops it: its ExecStop is what unloads the table.
 	RemoveGuard(ctx context.Context) (bool, error)
+	ReadUpdatePaths() (grant, values string, ok bool, err error)
+	SetUpdatePaths(ctx context.Context, grant, values string) (bool, error)
 }
 
 // UnitFiles renders the two units for one box: the binary, and the three paths
@@ -108,7 +110,8 @@ type DirUnits struct {
 	EnableWith func(ctx context.Context) error
 	// GuardWith is what enables the guard at boot. Nil is a directory for
 	// another host, where nothing runs.
-	GuardWith func(ctx context.Context) error
+	GuardWith  func(ctx context.Context) error
+	ReloadWith func(ctx context.Context) error
 }
 
 // Install writes each file whose bytes are not already there, mode 0644: systemd
@@ -142,7 +145,7 @@ func (d DirUnits) Enable(ctx context.Context) error {
 // Systemd is the units where systemd reads them, with the two commands that turn
 // them on.
 func Systemd() DirUnits {
-	return DirUnits{Dir: UnitDir, EnableWith: systemctlEnable, GuardWith: systemctlEnableGuard}
+	return DirUnits{Dir: UnitDir, EnableWith: systemctlEnable, GuardWith: systemctlEnableGuard, ReloadWith: systemdReload}
 }
 
 // InstallGuard writes the boot unit, mode 0644 like the timer's.
@@ -242,6 +245,217 @@ func GuardUnit(boxPath, record string) []byte {
 	b.WriteString("\n\n[Install]\n")
 	b.WriteString("WantedBy=multi-user.target\n")
 	return []byte(b.String())
+}
+
+func (d DirUnits) ReadUpdatePaths() (grant, values string, ok bool, err error) {
+	return ReadUpdateUnit(d.Dir)
+}
+
+func (d DirUnits) SetUpdatePaths(ctx context.Context, grant, values string) (bool, error) {
+	path := filepath.Join(d.Dir, ServiceFile)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	changed, err := SetUpdateUnit(d.Dir, grant, values)
+	if err != nil || d.ReloadWith == nil {
+		return changed, err
+	}
+	if err := d.ReloadWith(ctx); err != nil {
+		return changed, err
+	}
+	return changed, nil
+}
+
+func systemdReload(ctx context.Context) error {
+	return systemctl(ctx, "daemon-reload")
+}
+
+func ReadUpdateUnit(dir string) (grant, values string, ok bool, err error) {
+	path := filepath.Join(dir, ServiceFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", "", false, nil
+		}
+		return "", "", false, err
+	}
+	tokens, err := execStartTokens(string(data), path)
+	if err != nil {
+		return "", "", false, err
+	}
+	grant, _, _, err = replaceOrReadExecArg(tokens, "--grant", "")
+	if err != nil {
+		return "", "", false, fmt.Errorf("%s: %w", path, err)
+	}
+	values, _, _, err = replaceOrReadExecArg(tokens, "--values", "")
+	if err != nil {
+		return "", "", false, fmt.Errorf("%s: %w", path, err)
+	}
+	return grant, values, true, nil
+}
+
+func SetUpdateUnit(dir, grant, values string) (bool, error) {
+	path := filepath.Join(dir, ServiceFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	text := string(data)
+	tokens, err := execStartTokens(text, path)
+	if err != nil {
+		return false, err
+	}
+	type edit struct {
+		start, end int
+		text       string
+	}
+	var edits []edit
+	for _, pair := range []struct{ name, value string }{
+		{"--grant", grant},
+		{"--values", values},
+	} {
+		old, found, span, err := replaceOrReadExecArg(tokens, pair.name, pair.value)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", path, err)
+		}
+		if found && old != pair.value {
+			edits = append(edits, edit(span))
+		}
+	}
+	if len(edits) == 0 {
+		return false, nil
+	}
+	if len(edits) == 2 && edits[0].start > edits[1].start {
+		edits[0], edits[1] = edits[1], edits[0]
+	}
+	out := text
+	for i := len(edits) - 1; i >= 0; i-- {
+		e := edits[i]
+		out = out[:e.start] + e.text + out[e.end:]
+	}
+	if err := atomicfile.Write(path, []byte(out), 0o644); err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	return true, nil
+}
+
+type execToken struct {
+	start, end int
+	raw, value string
+}
+
+func execStartTokens(text, path string) ([]execToken, error) {
+	start := -1
+	search := 0
+	for {
+		i := strings.Index(text[search:], "ExecStart=")
+		if i < 0 {
+			break
+		}
+		pos := search + i
+		if pos == 0 || text[pos-1] == '\n' {
+			start = pos + len("ExecStart=")
+			break
+		}
+		search = pos + 1
+	}
+	if start < 0 {
+		return nil, fmt.Errorf("%s: ExecStart is missing", path)
+	}
+	end := strings.IndexByte(text[start:], '\n')
+	if end < 0 {
+		end = len(text)
+	} else {
+		end += start
+	}
+	return splitExecArgs(text[start:end], start, path)
+}
+
+//nolint:gocognit // the quoted and unquoted forms of ExecStart arguments
+func splitExecArgs(s string, base int, path string) ([]execToken, error) {
+	var out []execToken
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		var value string
+		if s[i] == '"' {
+			i++
+			escaped := false
+			for i < len(s) {
+				if escaped {
+					escaped = false
+					i++
+					continue
+				}
+				if s[i] == '\\' {
+					escaped = true
+					i++
+					continue
+				}
+				if s[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			if i > len(s) || s[i-1] != '"' {
+				return nil, fmt.Errorf("%s: ExecStart has an unclosed quote", path)
+			}
+			raw := s[start:i]
+			unquoted, err := strconv.Unquote(raw)
+			if err != nil {
+				return nil, fmt.Errorf("%s: ExecStart has a bad quoted argument: %w", path, err)
+			}
+			value = unquoted
+		} else {
+			for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' {
+				i++
+			}
+			raw := s[start:i]
+			value = raw
+		}
+		out = append(out, execToken{start: base + start, end: base + i, raw: s[start:i], value: value})
+	}
+	return out, nil
+}
+
+type execSpan struct {
+	start, end int
+	text       string
+}
+
+func replaceOrReadExecArg(tokens []execToken, name, replacement string) (string, bool, execSpan, error) {
+	for i, t := range tokens {
+		if t.value == name {
+			if i+1 >= len(tokens) {
+				return "", true, execSpan{}, fmt.Errorf("ExecStart has no value after %s", name)
+			}
+			next := tokens[i+1]
+			if replacement == "" {
+				return next.value, true, execSpan{}, nil
+			}
+			return next.value, true, execSpan{next.start, next.end, execArg(replacement)}, nil
+		}
+		if strings.HasPrefix(t.value, name+"=") {
+			old := strings.TrimPrefix(t.value, name+"=")
+			if replacement == "" {
+				return old, true, execSpan{}, nil
+			}
+			return old, true, execSpan{t.start, t.end, name + "=" + execArg(replacement)}, nil
+		}
+	}
+	return "", false, execSpan{}, nil
 }
 
 // Install renders the timer's units and puts them where units says; changed
