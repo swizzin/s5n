@@ -539,7 +539,7 @@ func (h chooserHost) HomeProblem(dir string) string {
 		}
 	}
 	var held []string
-	for _, marker := range []string{".ssh", ".kube", ".config/box"} {
+	for _, marker := range homeguard.Markers {
 		if ok, err := h.r.exists(path.Join(dir, marker)); err == nil && ok {
 			held = append(held, marker)
 		}

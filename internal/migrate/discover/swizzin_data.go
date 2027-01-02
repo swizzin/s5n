@@ -359,7 +359,7 @@ func swizzinHomeProblem(logical string, users []homeguard.User, root string) str
 		return "is the filesystem root"
 	}
 	var parts []string
-	for _, marker := range []string{".ssh", ".kube", ".config/box"} {
+	for _, marker := range homeguard.Markers {
 		ms := "/" + marker
 		if logical == ms || strings.HasPrefix(logical, ms+"/") || strings.Contains(logical, ms+"/") {
 			parts = append(parts, "is the "+marker+" directory")
@@ -388,7 +388,7 @@ func swizzinHomeProblem(logical string, users []homeguard.User, root string) str
 		parts = append(parts, "contains the login homes of "+strings.Join(above, ", "))
 	}
 	var held []string
-	for _, marker := range []string{".ssh", ".kube", ".config/box"} {
+	for _, marker := range homeguard.Markers {
 		_, err := swizzinLstatAt(root, path.Join(logical, marker))
 		switch {
 		case err == nil:
