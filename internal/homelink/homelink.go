@@ -46,12 +46,6 @@ func Make(home, name, target string, uid, gid int) (Outcome, error) {
 	return out, err
 }
 
-func Writable(home string, uid, gid int) error {
-	return as(uid, gid, func() error {
-		return unix.Faccessat(unix.AT_FDCWD, home, unix.W_OK|unix.X_OK, unix.AT_EACCESS)
-	})
-}
-
 // Leaving uid 0 drops the capabilities that pass over file permissions, on this thread only:
 // https://man7.org/linux/man-pages/man7/capabilities.7.html
 func as(uid, gid int, f func() error) error {

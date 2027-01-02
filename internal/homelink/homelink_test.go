@@ -69,7 +69,7 @@ func TestRootActsWithTheUsersRights(t *testing.T) {
 	if err := os.Chown(home, uid, gid); err != nil {
 		t.Fatal(err)
 	}
-	if err := Writable(home, uid, gid); err != nil {
+	if err := Writable(home, ".", uid, gid); err != nil {
 		t.Errorf("the user's own home: %v", err)
 	}
 	if got, err := Make(home, "config", "/x", uid, gid); err != nil || got != Made {
@@ -83,7 +83,7 @@ func TestRootActsWithTheUsersRights(t *testing.T) {
 		t.Errorf("the link belongs to %d:%d", st.Uid, st.Gid)
 	}
 
-	if err := Writable(rootOnly, uid, gid); !errors.Is(err, unix.EACCES) {
+	if err := Writable(rootOnly, ".", uid, gid); !errors.Is(err, unix.EACCES) {
 		t.Errorf("Writable on root's folder = %v, want EACCES", err)
 	}
 	if err := os.Symlink(rootOnly, filepath.Join(home, "swapped")); err != nil {
