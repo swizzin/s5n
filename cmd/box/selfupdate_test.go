@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -388,6 +391,9 @@ func TestRollbackBoxDoesNoChartWork(t *testing.T) {
 	setEuid(t, 0)
 	out, transcript := plainOutput()
 	var replaced string
+	dir := t.TempDir()
+	boxPath := filepath.Join(dir, "box")
+	writePrevious(t, boxPath, "0.11.0")
 	b := &boxUpdate{
 		Options:     selfupdate.Options{},
 		RollbackBox: true,
@@ -395,7 +401,7 @@ func TestRollbackBoxDoesNoChartWork(t *testing.T) {
 		Update:      noUpdate(t),
 		Check:       noCheck(t),
 		Executable: func(selfupdate.Options) (string, error) {
-			return "/usr/local/bin/box", nil
+			return boxPath, nil
 		},
 		Rollback: func(path string) error {
 			replaced = path
@@ -405,7 +411,7 @@ func TestRollbackBoxDoesNoChartWork(t *testing.T) {
 	if charts := runBox(t, b); charts != 0 {
 		t.Fatalf("the chart work ran %d times, want none: --rollback-box is box only", charts)
 	}
-	if replaced != "/usr/local/bin/box" {
+	if replaced != boxPath {
 		t.Fatalf("rollback put %q back, want the binary box runs from", replaced)
 	}
 	if want := "reverted to the previous version"; !strings.Contains(transcript.String(), want) {
@@ -487,5 +493,14 @@ func TestUpdateSkipsTheSelfUpdateInTheReexecutedProcess(t *testing.T) {
 	// Silent: the process that installed this box already said so.
 	if transcript.Len() != 0 {
 		t.Fatalf("a re-executed run said %q, want nothing", transcript.String())
+	}
+}
+
+func writePrevious(t *testing.T, boxPath, version string) {
+	t.Helper()
+	previous := boxPath + ".previous"
+	script := "#!/bin/sh\nprintf '%s\n'\n"
+	if err := os.WriteFile(previous, []byte(fmt.Sprintf(script, version)), 0o755); err != nil {
+		t.Fatal(err)
 	}
 }

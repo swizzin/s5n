@@ -327,6 +327,7 @@ func runUpdate(ctx context.Context, args []string) {
 			Update: timerUpdate(o, func(ctx context.Context) error {
 				return updateRun{
 					Box:    newBoxUpdate(out, os.Args[1:], os.Environ(), o.selfUpdateOptions(boxReleases)),
+					Move:   updateMove(o, out),
 					Charts: charts,
 				}.run(ctx)
 			}),
@@ -375,6 +376,7 @@ func runUpdate(ctx context.Context, args []string) {
 	su.CheckOnly = *o.check
 	run := updateRun{
 		Box:    su,
+		Move:   updateMove(o, out),
 		Charts: func(ctx context.Context) error { return updateCharts(ctx, o, out, resolver, conf) },
 	}
 	if err := run.run(ctx); err != nil {
@@ -805,13 +807,10 @@ func sayStone(out say.Reporter, step update.StoneStep, floor string) {
 // reach it may install, the run's non-default file and chart flags, and the
 // unattended answers; every flag existed at box-v0.8.32, the oldest stone.
 func stoneArgs(o *updateFlags, yes, plain bool, step update.StoneStep) []string {
-	args := []string{updateCmd, "--hold-box", "--chart-version", step.Reach}
-	files := seedbox.DefaultFiles()
-	if *o.valuesPath != files.Values {
-		args = append(args, "--values", *o.valuesPath)
-	}
-	if *o.grantPath != files.Grant {
-		args = append(args, "--grant", *o.grantPath)
+	args := []string{
+		updateCmd, "--hold-box", "--chart-version", step.Reach,
+		"--values", *o.valuesPath,
+		"--grant", *o.grantPath,
 	}
 	if *o.kubeconfig != "" {
 		args = append(args, "--kubeconfig", *o.kubeconfig)

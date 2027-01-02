@@ -44,7 +44,7 @@ Advanced:
         the gid that owns the data path's files, never 0 (default: their current
         group, else $SUDO_GID, else yours)
   --values <file>
-        your values file (default: ~/.config/box/values.yaml)
+        your values file (default: the seedbox's own)
   --grant <file>
         the grant file (default: /etc/s5n/seedboxes/root.yaml)
   --kubeconfig <file>

@@ -319,7 +319,7 @@ func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlag
 		adopt:    func(ctx context.Context) error { return iflg.run(ctx, res.Kubeconfig, *o.yes, *o.plain, out) },
 		schedule: scheduleUpdates,
 	}
-	return finish.run(ctx, inst, iflg, out)
+	return finish.run(ctx, inst, iflg, o, out)
 }
 
 // scheduler is bootstrap's timer half, a field so a test sees its inputs.
@@ -336,9 +336,17 @@ type installFinish struct {
 
 // run is init's flow then the timer; a timer failure is a warning, not the
 // install's.
-func (f installFinish) run(ctx context.Context, inst *installFlags, iflg *initFlags, out say.Reporter) error {
+func (f installFinish) run(ctx context.Context, inst *installFlags, iflg *initFlags, o *migrateApplyFlags, out say.Reporter) error {
 	if err := f.adopt(ctx); err != nil {
 		return err
+	}
+	if o != nil && o.applyFlags != nil {
+		if o.grantPath != nil && iflg.grantPath != nil {
+			*o.grantPath = *iflg.grantPath
+		}
+		if o.valuesPath != nil && iflg.valuesPath != nil {
+			*o.valuesPath = *iflg.valuesPath
+		}
 	}
 	// The run's final block, as bootstrap ends.
 	block, finish := f.schedule(ctx, inst.unitDir, *inst.record, *iflg.grantPath, *iflg.valuesPath, out)

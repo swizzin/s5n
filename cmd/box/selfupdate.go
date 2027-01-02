@@ -5,6 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Masterminds/semver/v3"
 
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
@@ -62,7 +68,7 @@ func newBoxUpdate(out say.Reporter, args, env []string, opts selfupdate.Options)
 // run applies the box decision and says whether chart work still runs here.
 func (b *boxUpdate) run(ctx context.Context) (bool, error) {
 	if b.RollbackBox {
-		return false, b.rollback()
+		return false, b.rollback(ctx)
 	}
 	if release.IsDevVersion(b.Options.Version) {
 		// A development build refuses by name as a line, not an error, and the
@@ -86,14 +92,59 @@ func (b *boxUpdate) run(ctx context.Context) (bool, error) {
 	return b.updateAsRoot(ctx)
 }
 
+var rollbackVersionTimeout = 5 * time.Second
+
+func keptBoxVersion(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), rollbackVersionTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "version").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func keptBoxNeedsMoveBack(version string) bool {
+	v, err := semver.NewVersion(strings.TrimSpace(version))
+	if err != nil {
+		return true
+	}
+	return v.LessThan(semver.MustParse("0.10.0"))
+}
+
 // rollback puts the one kept previous binary back.
-func (b *boxUpdate) rollback() error {
+func (b *boxUpdate) rollback(ctx context.Context) error {
 	if geteuid() != 0 {
 		return errors.New("--rollback-box puts root's box back, and this process is not root: run it as root")
 	}
 	path, err := b.Executable(b.Options)
 	if err != nil {
 		return err
+	}
+	previous, err := selfupdate.Previous(path)
+	if err != nil {
+		return err
+	}
+	version, verr := keptBoxVersion(previous)
+	if verr != nil || keptBoxNeedsMoveBack(version) {
+		units := moveUnits()
+		res, err := moveSeedboxBack(func(grant, values string) error {
+			_, err := units.SetUpdatePaths(ctx, grant, values)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if res.Moved {
+			if lstatPresent(res.Files.Values) {
+				b.Out.Rows([]say.Row{{Mark: say.MarkDone, Name: moveSettings, Facts: []string{"moved back to " + res.Files.Values}}})
+			} else {
+				b.Out.Rows([]say.Row{{Mark: say.MarkDone, Name: moveGrant, Facts: []string{"moved back to " + res.Files.Grant}}})
+			}
+		}
+		if res.SetAside != "" {
+			b.Out.Rows([]say.Row{{Mark: say.MarkNote, Name: moveSettings, Facts: []string{res.Files.Values + " was ignored", "renamed to " + filepath.Base(res.SetAside)}}})
+		}
 	}
 	if err := b.Rollback(path); err != nil {
 		return err
@@ -165,6 +216,7 @@ func (b *boxUpdate) updateAsRoot(ctx context.Context) (bool, error) {
 // either way, and the caller prints and picks the exit code.
 type updateRun struct {
 	Box    *boxUpdate
+	Move   func(context.Context) error
 	Charts func(context.Context) error
 }
 
@@ -172,6 +224,11 @@ func (r updateRun) run(ctx context.Context) error {
 	proceed, err := r.Box.run(ctx)
 	if err != nil || !proceed {
 		return err
+	}
+	if r.Move != nil {
+		if err := r.Move(ctx); err != nil {
+			return err
+		}
 	}
 	return r.Charts(ctx)
 }

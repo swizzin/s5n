@@ -10,15 +10,24 @@ import (
 	"syscall"
 )
 
-// Rollback puts the binary box replaced back, once: the update keeps exactly one
-// previous binary, and putting it back consumes it.
-func Rollback(path string) error {
+// Previous returns the path of the binary box kept beside path.
+func Previous(path string) (string, error) {
 	previous := previousPath(path)
 	if _, err := os.Stat(previous); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("there is no %s beside %s, so there is no previous box to go back to: box has not replaced itself here", filepath.Base(previous), path)
+			return "", fmt.Errorf("there is no %s beside %s, so there is no previous box to go back to: box has not replaced itself here", filepath.Base(previous), path)
 		}
-		return fmt.Errorf("looking for the previous box at %s: %w", previous, err)
+		return "", fmt.Errorf("looking for the previous box at %s: %w", previous, err)
+	}
+	return previous, nil
+}
+
+// Rollback puts the binary box replaced back, once: the update keeps exactly one
+// previous binary, and putting it back consumes it.
+func Rollback(path string) error {
+	previous, err := Previous(path)
+	if err != nil {
+		return err
 	}
 	if err := os.Rename(previous, path); err != nil { //nolint:forbidigo // box's own binary, in the directory root installed it in: /usr/local/bin on a host, root's
 		return fmt.Errorf("putting %s back over %s: %w", previous, path, err)

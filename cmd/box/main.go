@@ -957,6 +957,7 @@ func newPrompt(out say.Reporter, t tui.Terminal, palette string) setup.Prompter 
 
 // applyFlags are apply's flags, a value so the mapping is testable.
 type applyFlags struct {
+	fs         *flag.FlagSet
 	chart      *chartFlags
 	grantPath  *string
 	valuesPath *string
@@ -971,12 +972,24 @@ type applyFlags struct {
 }
 
 func addApplyFlags(fs *flag.FlagSet) *applyFlags {
-	o := &applyFlags{chart: addChartFlags(fs, chartVersionApplies)}
+	o := &applyFlags{fs: fs, chart: addChartFlags(fs, chartVersionApplies)}
 	o.grantPath = addGrantFlag(fs)
 	o.valuesPath = addValuesFlag(fs)
 	o.kubeconfig = fs.String("kubeconfig", "", "use this kubeconfig and no other")
 	o.yes = fs.Bool("yes", false, "apply without asking")
 	return o
+}
+
+func (o *applyFlags) given(name string) bool {
+	set := false
+	if o.fs != nil {
+		o.fs.Visit(func(f *flag.Flag) {
+			if f.Name == name {
+				set = true
+			}
+		})
+	}
+	return set
 }
 
 // options is what this invocation hands the Applier; BoxValues is added by the
@@ -1316,6 +1329,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	if *o.valuesPath == "" {
 		return errors.New("no values file: pass --values")
 	}
+	grantExisted := fileExists(*o.grantPath)
 	if err := warnExternalAppArmor(o.recordPath, o.pathsInNode, out); err != nil {
 		return err
 	}
@@ -1495,6 +1509,12 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		Command:      o.command,
 		BeforeWrite:  o.beforeWrite,
 	})
+	if err == nil && !grantExisted {
+		if merr := moveNewInstall(ctx, o, out); merr != nil {
+			showAppPasswords(out, applied)
+			return merr
+		}
+	}
 	if applied.FirstInstall && applied.Applied && !o.adopting && !o.pathsInNode {
 		linkHome(out, *o.grantPath, "")
 	}

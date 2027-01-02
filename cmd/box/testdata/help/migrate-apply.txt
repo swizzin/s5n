@@ -36,7 +36,7 @@ Advanced:
   --yolo
         allow a downgrade: an older app on config a newer one wrote
   --values <file>
-        your values file (default: ~/.config/box/values.yaml)
+        your values file (default: the seedbox's own)
   --grant <file>
         the grant file (default: /etc/s5n/seedboxes/root.yaml)
   --record <file>

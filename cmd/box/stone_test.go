@@ -47,7 +47,7 @@ func TestStoneArgsAreMinimalAndCarryTheRunsFiles(t *testing.T) {
 	t.Setenv("HOME", "/home/tester")
 	minimal := stoneFlags(t)
 	step := update.StoneStep{Installed: "0.6.0", Stone: "0.8.25", Floor: "0.9.0", Reach: "0.9.30"}
-	if got, want := stoneArgs(minimal, false, false, step), []string{"update", "--hold-box", "--chart-version", "0.9.30"}; !slices.Equal(got, want) {
+	if got, want := stoneArgs(minimal, false, false, step), []string{"update", "--hold-box", "--chart-version", "0.9.30", "--values", "/home/tester/.config/box/values.yaml", "--grant", "/etc/s5n/seedboxes/root.yaml"}; !slices.Equal(got, want) {
 		t.Fatalf("stoneArgs(defaults) = %v, want %v", got, want)
 	}
 
@@ -107,8 +107,8 @@ func TestStepOverRunsEachStoneAndContinuesPastTheFloor(t *testing.T) {
 		t.Fatal("stepOver reported a done check on a run that should continue to the chart update")
 	}
 	wantRuns := []run{
-		{version: "0.8.25", args: []string{"update", "--hold-box", "--chart-version", "0.9.30", "--values", "/tmp/example-values.yaml"}},
-		{version: "0.9.30", args: []string{"update", "--hold-box", "--chart-version", "1.0.0", "--values", "/tmp/example-values.yaml"}},
+		{version: "0.8.25", args: []string{"update", "--hold-box", "--chart-version", "0.9.30", "--values", "/tmp/example-values.yaml", "--grant", "/etc/s5n/seedboxes/root.yaml"}},
+		{version: "0.9.30", args: []string{"update", "--hold-box", "--chart-version", "1.0.0", "--values", "/tmp/example-values.yaml", "--grant", "/etc/s5n/seedboxes/root.yaml"}},
 	}
 	if len(ran) != len(wantRuns) {
 		t.Fatalf("ran %+v, want %+v", ran, wantRuns)
