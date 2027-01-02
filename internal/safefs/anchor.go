@@ -124,14 +124,18 @@ func rootsAlone(dir string) error {
 				// Its directory, checked just before, is what keeps it fixed.
 				continue
 			}
-			st, ok := info.Sys().(*syscall.Stat_t)
-			writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSticky == 0
-			if !ok || st.Uid != 0 || writable {
+			if !rootKeeps(info) {
 				return fmt.Errorf("box reaches %s through %s, which someone other than root can change: a link there could have named any directory of root's", dir, at)
 			}
 		}
 	}
 	return nil
+}
+
+func rootKeeps(info fs.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSticky == 0
+	return ok && st.Uid == 0 && !writable
 }
 
 // ancestors is dir and every directory above it, from / down.

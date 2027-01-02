@@ -691,12 +691,12 @@ func floorNamespace(grantPath string) (string, error) {
 	if grantPath == "" {
 		return "", errors.New("no grant path: a seedbox cannot exist without a grant")
 	}
-	data, err := os.ReadFile(grantPath)
+	data, _, err := seedbox.ReadFile(grantPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("seedbox grant %s does not exist. Run `sudo box configure`", grantPath)
 		}
-		return "", fmt.Errorf("read %s: %w", grantPath, err)
+		return "", err
 	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(data, &doc); err != nil {

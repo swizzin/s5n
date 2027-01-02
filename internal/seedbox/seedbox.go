@@ -27,11 +27,14 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/swizzin/s5n/internal/hostroot"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
 // GrantDir holds one grant per user, root-owned and root-written (docs/box.md,
 // "Two files per seedbox").
 const GrantDir = hostroot.SeedboxDir
+
+const maxDoc = 1 << 20
 
 type Files struct {
 	Grant  string
@@ -106,6 +109,10 @@ func Load(grantPath, valuesPath string) (*Seedbox, error) {
 	return s, nil
 }
 
+func ReadFile(path string) ([]byte, fs.FileMode, error) {
+	return safefs.ReadFile(path, maxDoc)
+}
+
 func loadDoc(path string, required bool) (*Doc, error) {
 	if path == "" {
 		if required {
@@ -113,7 +120,7 @@ func loadDoc(path string, required bool) (*Doc, error) {
 		}
 		return &Doc{data: map[string]any{}, mode: 0o600}, nil
 	}
-	src, err := os.ReadFile(path)
+	src, mode, err := ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if required {
@@ -126,15 +133,13 @@ func loadDoc(path string, required bool) (*Doc, error) {
 			// than the kernel's word for it; the command that hit it names itself.
 			return nil, &RootFileError{Path: path, Err: err}
 		}
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, err
 	}
 	d, err := parseDoc(path, src)
 	if err != nil {
 		return nil, err
 	}
-	if info, err := os.Stat(path); err == nil {
-		d.mode = info.Mode().Perm()
-	}
+	d.mode = mode.Perm()
 	return d, nil
 }
 
