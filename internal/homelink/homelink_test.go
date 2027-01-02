@@ -52,11 +52,13 @@ func TestRootActsWithTheUsersRights(t *testing.T) {
 		t.Skip("needs root")
 	}
 	const uid, gid = 4310, 4311
-	base := t.TempDir()
-	for dir := base; dir != "/"; dir = filepath.Dir(dir) {
-		if err := os.Chmod(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	base, err := os.MkdirTemp("/var", "homelink-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	if err := os.Chmod(base, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	home, rootOnly := filepath.Join(base, "home"), filepath.Join(base, "root-only")
 	for _, dir := range []string{home, rootOnly} {
