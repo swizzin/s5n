@@ -79,8 +79,16 @@ func (s *Seedbox) Namespace() (string, error) {
 // Owner is the grant's global.puid: the account every file of this box belongs to,
 // and so the one a config root box opens is trusted to belong to.
 func (s *Seedbox) Owner() (int, bool) {
+	return s.id("puid")
+}
+
+func (s *Seedbox) Group() (int, bool) {
+	return s.id("pgid")
+}
+
+func (s *Seedbox) id(key string) (int, bool) {
 	ids, _ := s.Grant.data["global"].(map[string]any)
-	switch v := ids["puid"].(type) {
+	switch v := ids[key].(type) {
 	case int:
 		return v, true
 	case int64:

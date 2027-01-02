@@ -71,11 +71,11 @@ func loadForTest(t *testing.T, grantPath, valuesPath string) (*Seedbox, error) {
 // tests of Merge, Allowed and Storage can still hand them a grant to refuse.
 func loadUncheckedForTest(t *testing.T, grantPath, valuesPath string) (*Seedbox, error) {
 	t.Helper()
-	grant, err := loadDoc(grantPath, true)
+	grant, err := loadDoc(grantPath, true, false)
 	if err != nil {
 		return nil, err
 	}
-	values, err := loadDoc(valuesPath, false)
+	values, err := loadDoc(valuesPath, false, false)
 	if err != nil {
 		return nil, err
 	}

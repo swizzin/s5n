@@ -1,6 +1,6 @@
 // Package seedbox owns the two files that define one seedbox: the root-owned grant
 // in /etc/s5n/seedboxes/<user>.yaml and the user-owned values file in
-// ~<user>/.config/box/values.yaml.
+// ~<user>/.config/s5n/values.yaml.
 //
 // The split is not a convenience: a user's values file is applied with root's
 // power, so one storage.data.path pointing at someone else's downloads would end
@@ -18,16 +18,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/swizzin/s5n/internal/homelink"
 	"github.com/swizzin/s5n/internal/hostroot"
 	"github.com/swizzin/s5n/internal/safefs"
+	"github.com/swizzin/s5n/internal/say"
 )
 
 // GrantDir holds one grant per user, root-owned and root-written (docs/box.md,
@@ -39,14 +39,6 @@ const maxDoc = 1 << 20
 type Files struct {
 	Grant  string
 	Values string
-}
-
-func DefaultFiles() Files {
-	files := Files{Grant: filepath.Join(GrantDir, "root.yaml")}
-	if home, err := os.UserHomeDir(); err == nil {
-		files.Values = filepath.Join(home, ".config", "box", "values.yaml")
-	}
-	return files
 }
 
 // Doc is one parsed YAML document plus the bytes it came from: every edit is a
@@ -86,14 +78,14 @@ func newDoc(path string) *Doc {
 // LoadValues reads a values file on its own, for a host whose grant is not
 // written yet: the user's tuning (and tls.issuer) may already be there.
 func LoadValues(valuesPath string) (*Doc, error) {
-	return loadDoc(valuesPath, false)
+	return loadDoc(valuesPath, false, false)
 }
 
 // Load reads a seedbox's two files. The grant must exist and have the current
 // shape: an old grant is refused before values are read or any flow uses it. A
 // missing values file is an empty document.
 func Load(grantPath, valuesPath string) (*Seedbox, error) {
-	grant, err := loadDoc(grantPath, true)
+	grant, err := loadDoc(grantPath, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +93,7 @@ func Load(grantPath, valuesPath string) (*Seedbox, error) {
 	if err := s.validateGrant(); err != nil {
 		return nil, err
 	}
-	values, err := loadDoc(valuesPath, false)
+	values, err := loadDoc(valuesPath, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -110,10 +102,17 @@ func Load(grantPath, valuesPath string) (*Seedbox, error) {
 }
 
 func ReadFile(path string) ([]byte, fs.FileMode, error) {
+	target, ok, err := ownerFor(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if ok {
+		return homelink.Read(target.anchor, target.rel, target.uid, target.gid, maxDoc)
+	}
 	return safefs.ReadFile(path, maxDoc)
 }
 
-func loadDoc(path string, required bool) (*Doc, error) {
+func loadDoc(path string, required, checkMissing bool) (*Doc, error) {
 	if path == "" {
 		if required {
 			return nil, errors.New("no grant path: a seedbox cannot exist without a grant")
@@ -125,6 +124,9 @@ func loadDoc(path string, required bool) (*Doc, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			if required {
 				return nil, fmt.Errorf("seedbox grant %s does not exist: root creates it with box configure", path)
+			}
+			if checkMissing && shouldHaveSettingsFile(path) {
+				return nil, settingsMissingError(path)
 			}
 			return &Doc{Path: path, data: map[string]any{}, mode: 0o600}, nil
 		}
@@ -166,7 +168,7 @@ func parseDoc(path string, src []byte) (*Doc, error) {
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(src, &doc); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %s", path, say.PrintableLines(err.Error()))
 	}
 	var root *yaml.Node
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
@@ -208,7 +210,7 @@ func fromNode(n *yaml.Node) (any, error) {
 				return nil, fmt.Errorf("line %d: YAML merge keys (<<) are not supported here; write the keys out", k.Line)
 			}
 			if _, dup := m[k.Value]; dup {
-				return nil, fmt.Errorf("line %d: %s is set twice", k.Line, k.Value)
+				return nil, fmt.Errorf("line %d: %s is set twice", k.Line, say.Printable(k.Value))
 			}
 			val, err := fromNode(v)
 			if err != nil {
@@ -245,7 +247,7 @@ func scalarValue(n *yaml.Node) (any, error) {
 	}
 	var v any
 	if err := n.Decode(&v); err != nil {
-		return nil, fmt.Errorf("line %d: %w", n.Line, err)
+		return nil, fmt.Errorf("line %d: %s", n.Line, say.PrintableLines(err.Error()))
 	}
 	switch x := v.(type) {
 	case nil, string, bool, int, int64, float64:

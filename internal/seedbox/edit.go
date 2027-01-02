@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
-
-	"github.com/swizzin/s5n/internal/atomicfile"
 )
 
 // Editor changes one key at a time and writes the file back atomically. It uses
@@ -137,7 +135,7 @@ func (s *Seedbox) EditValues(edits []Edit, deletes []string) error {
 	if bytes.Equal(src, s.Values.Src) {
 		return nil
 	}
-	if err := atomicfile.Write(s.Values.Path, src, s.Values.mode); err != nil {
+	if err := WriteFile(s.Values.Path, src, s.Values.mode); err != nil {
 		return err
 	}
 	d, err := parseDoc(s.Values.Path, src)
@@ -284,7 +282,7 @@ func (e *Editor) Save() error {
 	if e.doc.Path == "" {
 		return errors.New("cannot save: the document has no file")
 	}
-	if err := atomicfile.Write(e.doc.Path, e.src, e.doc.mode); err != nil {
+	if err := WriteFile(e.doc.Path, e.src, e.doc.mode); err != nil {
 		return err
 	}
 	d, err := parseDoc(e.doc.Path, e.src)

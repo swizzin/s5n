@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/swizzin/s5n/internal/say"
 )
 
 // AppGroups maps every app a chart's catalog names to its group: what a grant's
@@ -254,7 +256,7 @@ func (s *Seedbox) checkGrant() error {
 	}
 
 	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "\n"))
+		return errors.New(say.PrintableLines(strings.Join(problems, "\n")))
 	}
 	return nil
 }
@@ -352,7 +354,7 @@ func (s *Seedbox) checkValues(allowed AllowSet) error {
 		}
 	}
 	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "\n"))
+		return errors.New(say.PrintableLines(strings.Join(problems, "\n")))
 	}
 	return nil
 }
